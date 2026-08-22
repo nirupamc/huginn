@@ -1,0 +1,160 @@
+"""Domain models for Task, Run, and Step — the core execution hierarchy."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Optional
+
+from pydantic import BaseModel, Field
+
+
+def _now() -> datetime:
+    return datetime.now(tz=timezone.utc)
+
+
+def _new_id() -> str:
+    return str(uuid.uuid4())
+
+
+# ---------------------------------------------------------------------------
+# Enums
+# ---------------------------------------------------------------------------
+
+
+class TaskStatus(str, Enum):
+    """Lifecycle states of a Task."""
+
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class RunStatus(str, Enum):
+    """Lifecycle states of a Run (one execution attempt of a Task)."""
+
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+# ---------------------------------------------------------------------------
+# Task
+# ---------------------------------------------------------------------------
+
+
+class Task(BaseModel):
+    """Represents the user's conceptual goal.
+
+    A Task is the top-level unit of work.  It may have multiple Runs
+    (execution attempts), though M0B will introduce that lifecycle.
+    """
+
+    id: str = Field(default_factory=_new_id)
+    goal: str = Field(..., description="Natural-language description of the goal")
+    status: TaskStatus = Field(default=TaskStatus.PENDING)
+    created_at: datetime = Field(default_factory=_now)
+    updated_at: datetime = Field(default_factory=_now)
+
+    model_config = {"frozen": False}
+
+    def mark_running(self) -> None:
+        self.status = TaskStatus.RUNNING
+        self.updated_at = _now()
+
+    def mark_completed(self) -> None:
+        self.status = TaskStatus.COMPLETED
+        self.updated_at = _now()
+
+    def mark_failed(self) -> None:
+        self.status = TaskStatus.FAILED
+        self.updated_at = _now()
+
+
+# ---------------------------------------------------------------------------
+# Run
+# ---------------------------------------------------------------------------
+
+
+class Run(BaseModel):
+    """Represents one execution attempt of a Task.
+
+    A single Task may eventually have multiple Runs (e.g. after a failure
+    and retry).  Each Run owns a sequence of Steps.
+    """
+
+    id: str = Field(default_factory=_new_id)
+    task_id: str = Field(..., description="ID of the parent Task")
+    status: RunStatus = Field(default=RunStatus.PENDING)
+    started_at: Optional[datetime] = Field(default=None)
+    finished_at: Optional[datetime] = Field(default=None)
+
+    model_config = {"frozen": False}
+
+    def start(self) -> None:
+        self.status = RunStatus.RUNNING
+        self.started_at = _now()
+
+    def complete(self) -> None:
+        self.status = RunStatus.COMPLETED
+        self.finished_at = _now()
+
+    def fail(self) -> None:
+        self.status = RunStatus.FAILED
+        self.finished_at = _now()
+
+
+# ---------------------------------------------------------------------------
+# Step
+# ---------------------------------------------------------------------------
+
+
+class Step(BaseModel):
+    """Represents one reasoning / action iteration within a Run.
+
+    Each Step captures a single model-call → action → tool-execution cycle.
+    The fields below are the structural minimum for M0A.  Additional trace
+    information (model_input, model_output, tool_result, latency_ms, …) is
+    carried by the tracing layer rather than duplicated here.
+    """
+
+    id: str = Field(default_factory=_new_id)
+    run_id: str = Field(..., description="ID of the parent Run")
+    step_number: int = Field(..., ge=1, description="1-based step index within the Run")
+    created_at: datetime = Field(default_factory=_now)
+    # Reserved for future use — populated by the agent loop in M0B+
+    finished_at: Optional[datetime] = Field(default=None)
+
+
+# ---------------------------------------------------------------------------
+# API request / response helpers
+# ---------------------------------------------------------------------------
+
+
+class CreateTaskRequest(BaseModel):
+    """Payload for POST /tasks."""
+
+    goal: str = Field(..., min_length=1, description="The goal for Huginn to pursue")
+
+
+class TaskResponse(BaseModel):
+    """Public representation of a Task returned by the API."""
+
+    id: str
+    goal: str
+    status: TaskStatus
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_task(cls, task: Task) -> "TaskResponse":
+        return cls(
+            id=task.id,
+            goal=task.goal,
+            status=task.status,
+            created_at=task.created_at,
+            updated_at=task.updated_at,
+        )
