@@ -1,60 +1,52 @@
-"""In-memory tracer for Huginn.
+"""Tracer implementations (M2).
 
-Stores ``TraceRecord`` objects in memory, grouped by run ID.  This will be
-replaced by a durable storage backend in a later milestone, but the
-interface is designed to be easy to swap out.
+``Tracer`` is the protocol the engine depends on — it only needs ``append``
+and ``get_by_run``.  Two implementations are provided:
+
+* ``InMemoryTracer`` — append-only in-process store (used by unit tests and
+  as the historical default).
+* ``SqliteTracer``   — durable store backed by a ``TraceRepository``.
 """
 
 from __future__ import annotations
 
-from collections import defaultdict
+from typing import Any, Optional, Protocol, runtime_checkable
 
 from app.tracing.models import TraceRecord
 
 
+@runtime_checkable
+class Tracer(Protocol):
+    """Minimal tracing contract required by the agent engine."""
+
+    def append(self, record: TraceRecord) -> None: ...
+
+    def get_by_run(self, run_id: str) -> list[TraceRecord]: ...
+
+
 class InMemoryTracer:
-    """Append-only in-memory store for trace records.
-
-    Usage::
-
-        tracer = InMemoryTracer()
-        tracer.append(record)
-        records = tracer.get_by_run(run_id)
-    """
+    """Append-only in-memory store for trace records."""
 
     def __init__(self) -> None:
         # run_id → ordered list of TraceRecord
+        from collections import defaultdict
+
         self._records: dict[str, list[TraceRecord]] = defaultdict(list)
 
     # ---------------------------------------------------------------- write
 
     def append(self, record: TraceRecord) -> None:
-        """Persist a trace record.
-
-        Args:
-            record: The ``TraceRecord`` to store.  Must have a valid ``run_id``.
-        """
+        """Persist a trace record."""
         self._records[record.run_id].append(record)
 
     # ----------------------------------------------------------------- read
 
     def get_by_run(self, run_id: str) -> list[TraceRecord]:
-        """Return all trace records for a given run, in append order.
-
-        Args:
-            run_id: The run whose records should be returned.
-
-        Returns:
-            Ordered list of ``TraceRecord`` objects; empty list if none found.
-        """
+        """Return all trace records for a given run, in append order."""
         return list(self._records.get(run_id, []))
 
     def count(self, run_id: str | None = None) -> int:
-        """Return the total number of stored records.
-
-        Args:
-            run_id: If supplied, count only records for that run.
-        """
+        """Return the total number of stored records."""
         if run_id is not None:
             return len(self._records.get(run_id, []))
         return sum(len(v) for v in self._records.values())
@@ -62,3 +54,25 @@ class InMemoryTracer:
     def clear(self) -> None:
         """Remove all records — useful for test isolation."""
         self._records.clear()
+
+
+class SqliteTracer:
+    """Durable tracer backed by a ``TraceRepository``."""
+
+    def __init__(self, repository: Any) -> None:
+        self._repo = repository
+
+    def append(self, record: TraceRecord) -> None:
+        self._repo.add(record)
+
+    def get_by_run(self, run_id: str) -> list[TraceRecord]:
+        return self._repo.list_by_run(run_id)
+
+    def count(self, run_id: str | None = None) -> int:
+        if run_id is not None:
+            return len(self._repo.list_by_run(run_id))
+        raise NotImplementedError("Global trace count is not supported for the SQLite tracer")
+
+    def clear(self) -> None:
+        if hasattr(self._repo, "clear"):
+            self._repo.clear()

@@ -4,9 +4,9 @@
 
 It is not a chatbot UI. The core product is a backend runtime that takes a goal, asks a language model what action to take, executes tools through a production-grade execution subsystem, feeds observations back into the model, traces every step, and reliably finishes or fails in a controlled way.
 
-> **Current milestone: M1 — Production Tool System**
+> **Current milestone: M2 — Durable State and Resumable Execution**
 >
-> All state is still in-memory. Munin integration and MCP are not implemented. The full agent loop is operational and has been verified against a local OpenAI-compatible model.
+> All Task / Run / Step / Trace state now persists to SQLite (via SQLAlchemy 2.x + Alembic). A process interruption leaves the Task/Run **RUNNING** and the run can be resumed on the same Task/Run with reconstructed model context — completed tools are never replayed. Munin integration and MCP remain out of scope. The agent loop has been verified against a local OpenAI-compatible model.
 
 ---
 
@@ -41,6 +41,42 @@ If FINISH:
     mark Task COMPLETED
     return result
 ```
+
+---
+
+## Persistence (M2)
+
+Huginn survives process restarts. Every meaningful transition (Task create, Run start, Step execution, Trace emission) is persisted to SQLite through a small repository abstraction, so a crashed run can be resumed on the same Task/Run.
+
+```
+Create Task → Start Run → Execute Steps → Persist after every transition
+   ↓ (process stops)
+New process → Load same Task/Run → Reconstruct model context → Continue same Run → FINISH
+```
+
+**State semantics**
+
+| Condition | Task | Run |
+|---|---|---|
+| Handled runtime failure | FAILED | FAILED |
+| Process interruption / crash | RUNNING | RUNNING |
+
+A process interruption (`KeyboardInterrupt` / `SystemExit` / `CancelledError`) is **never** swallowed and converted into a FAILED run. `COMPLETED` runs reject resume; `FAILED` runs are not auto-resumed in M2.
+
+**Resume**
+
+```python
+await engine.resume(run_id)
+```
+
+Resume loads the Run, verifies eligibility, loads the Task and prior Steps/Traces, reconstructs the conversation history from the persisted trace stream (including previous tool observations), and continues from the next step number. Completed tools are never re-executed.
+
+**Schema** (`alembic/versions`)
+
+* `tasks(id, goal, status, created_at, updated_at)`
+* `runs(id, task_id FK, status, started_at, finished_at, error)`
+* `steps(id, run_id FK, step_number, …, UNIQUE(run_id, step_number))`
+* `traces(id, task_id, run_id, step_number, model_input JSON, model_output, parsed_action JSON, tool fields, latency_ms)`
 
 ---
 
@@ -245,7 +281,7 @@ API docs: http://localhost:8000/docs
 pytest
 ```
 
-133 tests pass without a live LLM server.
+164 tests pass without a live LLM server (142 M0/M1 + 22 M2 persistence/resume/migration).
 
 ---
 
@@ -261,6 +297,7 @@ pytest
 | `GET` | `/runs/{id}` | Retrieve a run |
 | `GET` | `/runs/{id}/steps` | List steps |
 | `GET` | `/runs/{id}/traces` | List trace records |
+| `POST` | `/runs/{id}/resume` | Resume an interrupted (RUNNING) run |
 
 ---
 
@@ -268,6 +305,8 @@ pytest
 
 ```powershell
 python -m app.cli run "Inspect the workspace files and determine which contains the largest number."
+python -m app.cli run "Inspect the workspace files." --stop-after 3   # dev: simulate a crash
+python -m app.cli resume <run_id>                                    # continue an interrupted run
 ```
 
 Requires a real OpenAI-compatible model server.
@@ -300,6 +339,7 @@ Compatible servers: llama.cpp, Ollama (OpenAI-compat mode), vLLM, LM Studio.
 | `HUGINN_MODEL_TIMEOUT_SECONDS` | `60` | HTTP timeout for model calls |
 | `HUGINN_MAX_STEPS` | `25` | Max reasoning steps per Run |
 | `HUGINN_TOOL_TIMEOUT_SECONDS` | `30` | Default tool execution timeout |
+| `HUGINN_DATABASE_URL` | `sqlite:///./data/huginn.db` | SQLAlchemy DB URL (SQLite file or `sqlite:///:memory:`) |
 
 ---
 
@@ -325,12 +365,17 @@ huginn/
 │   │   ├── executor.py     ToolExecutor (validation/timeout/retry/classify)
 │   │   └── builtin/        calculator, read_file, list_files
 │   ├── runtime/
-│   │   ├── engine.py       AgentEngine
-│   │   ├── errors.py       AgentRuntimeError hierarchy
-│   │   ├── limits.py       RuntimeLimits
+│   │   ├── engine.py       AgentEngine (run + resume)
+│   │   ├── errors.py       AgentRuntimeError hierarchy + ResumeNotAllowedError
+│   │   ├── limits.py       RuntimeLimits (+ dev stop_after_steps)
 │   │   ├── prompts.py      System prompt + observation builders
+│   │   ├── context.py      Resume context reconstruction
+│   │   ├── wiring.py       Standard tool registry/executor builder
 │   │   └── result.py       RunResult
-│   └── tracing/            TraceRecord, InMemoryTracer
+│   ├── tracing/            TraceRecord, InMemoryTracer, SqliteTracer
+│   └── persistence/        SQLite engine, ORM models, repositories,
+│                           app context, Alembic migration
+├── alembic/                Migration environment + versions
 ├── tests/
 │   ├── fakes.py            MockModelProvider, FlakyTool, AlwaysFailingTool,
 │   │                       CrashingTool, SlowTool
@@ -343,9 +388,13 @@ huginn/
 │   ├── test_provider.py
 │   ├── test_run_api.py
 │   ├── test_task_models.py
-│   └── test_tool_registry.py
+│   ├── test_tool_registry.py
+│   ├── test_persistence.py M2 repository / round-trip tests
+│   ├── test_resume.py      M2 restart → resume → complete tests
+│   └── test_migration.py   M2 Alembic migration verification
 ├── demo_workspace/
 ├── pyproject.toml
+├── alembic.ini
 └── .env.example
 ```
 
@@ -358,7 +407,7 @@ huginn/
 | **M0A** | ✅ Complete | Foundation, contracts, skeleton |
 | **M0B** | ✅ Complete | Executable agent loop |
 | **M1** | ✅ Complete | Production tool system |
-| M2 | Planned | Persistence |
+| **M2** | ✅ Complete | Durable state + resumable execution (SQLite/Alembic) |
 | M3 | Planned | Munin memory integration |
 
-**Not implemented:** database persistence, SQLite, PostgreSQL, Munin, MCP, human approvals, retry strategies beyond bounded backoff, multiple model providers, model routing, browser automation, web search, multi-agent, frontend, authentication, OpenTelemetry, embeddings, vector databases, LangChain, LangGraph, CrewAI, AutoGen.
+**Not implemented:** PostgreSQL, Munin, MCP, human approvals, retry strategies beyond bounded backoff, multiple model providers, model routing, browser automation, web search, multi-agent, frontend, authentication, OpenTelemetry, embeddings, vector databases, LangChain, LangGraph, CrewAI, AutoGen.

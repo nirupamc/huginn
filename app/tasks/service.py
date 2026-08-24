@@ -1,8 +1,9 @@
-"""In-memory Task service / repository.
+"""Task service / repository wrapper (M2).
 
-For M0A there is no persistent storage.  All tasks live in a plain dict
-keyed by task ID.  This will be replaced by a proper persistence layer in
-a later milestone.
+The service is the single in-process API the engine and API layer use.  It
+delegates durable storage to a ``TaskRepository``.  With no repository
+supplied it defaults to an in-memory implementation, preserving the original
+M0A behaviour for fast unit tests.
 """
 
 from __future__ import annotations
@@ -21,50 +22,59 @@ class TaskNotFoundError(Exception):
 
 
 class TaskService:
-    """Create and retrieve Tasks from in-memory storage.
+    """Create and retrieve Tasks.
 
-    This service is intentionally simple — it is a thin wrapper around a
-    dict.  No locking is implemented because FastAPI runs each request in a
-    single async event loop thread for CPU-bound work.  A real persistence
-    layer with proper transaction handling comes in a later milestone.
+    A ``Task`` is the top-level goal.  The service keeps the live domain
+    object so callers can mutate it (``task.mark_running()``) and then call
+    :meth:`save` to flush the new state to durable storage.
     """
 
-    def __init__(self) -> None:
-        self._store: dict[str, Task] = {}
+    def __init__(self, repository: Optional["object"] = None) -> None:
+        if repository is None:
+            from app.persistence.repositories.inmemory import InMemoryTaskRepository
+
+            repository = InMemoryTaskRepository()
+        self._repo = repository
 
     # ---------------------------------------------------------------- write
 
     def create(self, goal: str) -> Task:
         """Create a new Task from a goal string and persist it."""
         task = Task(goal=goal)
-        self._store[task.id] = task
-        return task
+        return self._repo.create(task)
+
+    def save(self, task: Task) -> Task:
+        """Persist any mutations made to *task* (status, timestamps, …)."""
+        return self._repo.save(task)
 
     # ----------------------------------------------------------------- read
 
     def get(self, task_id: str) -> Task:
         """Return the Task with the given ID or raise TaskNotFoundError."""
-        task = self._store.get(task_id)
-        if task is None:
-            raise TaskNotFoundError(task_id)
-        return task
+        return self._repo.get(task_id)
 
     def list_all(self) -> list[Task]:
-        """Return all tasks in insertion-like order."""
-        return list(self._store.values())
+        """Return all tasks."""
+        return self._repo.list_all()
 
     # -------------------------------------------------------- internal state
 
     def count(self) -> int:
-        return len(self._store)
+        return len(self._repo.list_all())
 
     def clear(self) -> None:
-        """Remove all tasks — useful for test isolation."""
-        self._store.clear()
+        """Remove all tasks — useful for test isolation.
+
+        Note: the repository abstraction has no bulk-delete contract, so this
+        only clears the in-memory default repository.  Tests that need a clean
+        slate should create a fresh service / database instead.
+        """
+        if hasattr(self._repo, "clear"):
+            self._repo.clear()
 
 
 # ---------------------------------------------------------------------------
-# Application-level singleton
+# Application-level singleton (in-memory — preserved for backward compat)
 # ---------------------------------------------------------------------------
 
 task_service = TaskService()

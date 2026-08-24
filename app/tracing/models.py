@@ -59,6 +59,11 @@ class TraceRecord(BaseModel):
         default=None,
         description="Total executor latency across all attempts in milliseconds",
     )
+    # Tool execution — M2 additions (used for context reconstruction)
+    tool_success: Optional[bool] = Field(
+        default=None,
+        description="Whether the tool action succeeded (True/False) or unknown (None)",
+    )
 
     # Step performance
     latency_ms: Optional[float] = Field(default=None)

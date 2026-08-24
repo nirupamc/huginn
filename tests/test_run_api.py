@@ -199,3 +199,65 @@ async def test_full_round_trip_create_run_inspect(tmp_path: Path) -> None:
     traces = tracer.get_by_run(result.run_id)
     assert len(traces) == 1
     assert traces[0].parsed_action["type"] == "finish"
+
+
+# ---------------------------------------------------------------------------
+# Resume endpoint (M2)
+# ---------------------------------------------------------------------------
+
+
+async def test_resume_unknown_run_returns_404(client: AsyncClient) -> None:
+    resp = await client.post("/runs/does-not-exist/resume")
+    assert resp.status_code == 404
+
+
+async def test_resume_completed_run_returns_409(client: AsyncClient) -> None:
+    from app.api.routes import get_app_context
+    from app.tasks.models import Run, RunStatus
+
+    ctx = get_app_context()
+    task = ctx.task_service.create(goal="g")
+    run = ctx.run_service.create_run(task.id)
+    run.complete()
+    ctx.run_service.save(run)
+
+    resp = await client.post(f"/runs/{run.id}/resume")
+    assert resp.status_code == 409
+
+
+async def test_resume_failed_run_returns_409(client: AsyncClient) -> None:
+    from app.api.routes import get_app_context
+
+    ctx = get_app_context()
+    task = ctx.task_service.create(goal="g")
+    run = ctx.run_service.create_run(task.id)
+    run.fail(error="boom")
+    ctx.run_service.save(run)
+
+    resp = await client.post(f"/runs/{run.id}/resume")
+    assert resp.status_code == 409
+
+
+async def test_resume_endpoint_returns_engine_result(client: AsyncClient) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from app.runtime.result import RunResult
+    from app.tasks.models import RunStatus
+
+    mock_result = RunResult(
+        task_id="t-1", run_id="r-1",
+        status=RunStatus.COMPLETED, result="resumed", steps_executed=7,
+    )
+    with patch("app.api.routes._build_engine") as mock_build:
+        engine_mock = AsyncMock()
+        engine_mock.resume.return_value = mock_result
+        mock_build.return_value = engine_mock
+
+        resp = await client.post("/runs/r-1/resume")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "completed"
+    assert body["result"] == "resumed"
+    assert body["steps_executed"] == 7
+

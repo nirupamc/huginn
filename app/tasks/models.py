@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Optional
+from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
@@ -91,20 +91,25 @@ class Run(BaseModel):
     status: RunStatus = Field(default=RunStatus.PENDING)
     started_at: Optional[datetime] = Field(default=None)
     finished_at: Optional[datetime] = Field(default=None)
+    # Populated when the run ends in a handled failure (AgentRuntimeError).
+    error: Optional[str] = Field(default=None)
 
     model_config = {"frozen": False}
 
     def start(self) -> None:
         self.status = RunStatus.RUNNING
         self.started_at = _now()
+        self.finished_at = None
+        self.error = None
 
     def complete(self) -> None:
         self.status = RunStatus.COMPLETED
         self.finished_at = _now()
 
-    def fail(self) -> None:
+    def fail(self, error: Optional[str] = None) -> None:
         self.status = RunStatus.FAILED
         self.finished_at = _now()
+        self.error = error
 
 
 # ---------------------------------------------------------------------------
@@ -127,6 +132,16 @@ class Step(BaseModel):
     created_at: datetime = Field(default_factory=_now)
     # Reserved for future use — populated by the agent loop in M0B+
     finished_at: Optional[datetime] = Field(default=None)
+
+    # ---- M2 durable execution state (enough to resume a Run) ----
+    model_output: Optional[str] = Field(default=None)
+    parsed_action: Optional[dict[str, Any]] = Field(default=None)
+    tool_name: Optional[str] = Field(default=None)
+    tool_arguments: Optional[dict[str, Any]] = Field(default=None)
+    observation: Optional[str] = Field(default=None)
+    tool_success: Optional[bool] = Field(default=None)
+    tool_error: Optional[str] = Field(default=None)
+    tool_error_code: Optional[str] = Field(default=None)
 
 
 # ---------------------------------------------------------------------------

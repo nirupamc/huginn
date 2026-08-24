@@ -9,7 +9,8 @@ Hierarchy:
     ├── ActionParsingError       — model output could not be parsed into an Action
     ├── MaxStepsExceededError    — run hit RuntimeLimits.max_steps without FINISH
     ├── ModelExecutionError      — model provider raised or returned an error
-    └── ToolExecutionTimeoutError — tool took longer than RuntimeLimits.tool_timeout_seconds
+    └──     ToolExecutionTimeoutError — tool took longer than RuntimeLimits.tool_timeout_seconds
+    ResumeNotAllowedError    — a Run cannot be resumed in its current state
 """
 
 from __future__ import annotations
@@ -66,3 +67,17 @@ class ToolExecutionTimeoutError(AgentRuntimeError):
         )
         self.tool_name = tool_name
         self.timeout_seconds = timeout_seconds
+
+
+class ResumeNotAllowedError(AgentRuntimeError):
+    """Raised when :meth:`AgentEngine.resume` is called on a non-resumable Run.
+
+    A Run is resumable only while it is RUNNING (or PENDING).  COMPLETED and
+    FAILED runs must not be silently resumed — doing so would corrupt their
+    already-terminal state.
+    """
+
+    def __init__(self, run_id: str, reason: str) -> None:
+        super().__init__(f"Cannot resume run {run_id}: {reason}")
+        self.run_id = run_id
+        self.reason = reason
