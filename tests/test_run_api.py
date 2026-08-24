@@ -153,6 +153,7 @@ async def test_full_round_trip_create_run_inspect(tmp_path: Path) -> None:
     from app.tools.builtin.list_files import ListFilesTool
     from app.tools.registry import ToolRegistry
     from app.tracing.tracer import InMemoryTracer
+    from app.tools.executor import ToolExecutor
     from tests.fakes import MockModelProvider, make_finish_response
 
     # Write a workspace file
@@ -167,9 +168,15 @@ async def test_full_round_trip_create_run_inspect(tmp_path: Path) -> None:
     provider = MockModelProvider([make_finish_response("all done")])
     limits = RuntimeLimits(max_steps=5, model_timeout_seconds=5, tool_timeout_seconds=5)
 
+    executor = ToolExecutor(
+        registry=registry,
+        default_timeout_seconds=limits.tool_timeout_seconds,
+    )
+
     engine = AgentEngine(
         provider=provider,
         registry=registry,
+        executor=executor,
         task_service=ts,
         run_service=rs,
         tracer=tracer,

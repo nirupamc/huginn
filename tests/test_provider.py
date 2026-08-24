@@ -126,11 +126,18 @@ async def test_provider_includes_messages_in_request() -> None:
     await provider.generate(msgs)
 
 
-async def test_provider_includes_tools_in_request_when_provided() -> None:
+async def test_provider_does_not_send_tools_field_in_request() -> None:
+    """Tools must NOT appear in the request payload.
+
+    Huginn uses its own JSON action contract delivered via the system prompt.
+    Sending the OpenAI ``tools`` field causes local servers to emit native
+    ``tool_calls`` with empty/null ``message.content``, breaking action parsing.
+    """
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        assert "tools" in body
-        assert body["tools"][0]["function"]["name"] == "calculator"
+        assert "tools" not in body, (
+            "Provider must not send 'tools' field — tool schemas go in the system prompt"
+        )
         return httpx.Response(200, content=_make_chat_response("ok"))
 
     provider = _provider_with_transport(httpx.MockTransport(handler))
@@ -139,6 +146,7 @@ async def test_provider_includes_tools_in_request_when_provided() -> None:
         description="evaluate math",
         parameters={"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]},
     )]
+    # Passing tools to generate() must not cause them to appear in the HTTP body
     await provider.generate([Message(role="user", content="calc")], tools)
 
 
@@ -241,3 +249,107 @@ async def test_provider_raises_on_empty_choices() -> None:
     provider = _provider_with_transport(httpx.MockTransport(handler))
     with pytest.raises(ProviderError):
         await provider.generate([Message(role="user", content="q")])
+
+
+# ---------------------------------------------------------------------------
+# Tests — empty / null content regression (the local-model bug)
+# ---------------------------------------------------------------------------
+
+
+async def test_provider_raises_on_empty_content() -> None:
+    """Empty string content must raise ProviderError, not return empty ModelResponse.
+
+    Root cause: local servers receiving the OpenAI 'tools' field switch to
+    native function-calling mode and emit content="" or content=null.
+    """
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = {
+            "id": "chatcmpl-test",
+            "model": "test-model",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": ""},
+                    "finish_reason": "stop",
+                }
+            ],
+        }
+        return httpx.Response(200, content=json.dumps(payload).encode())
+
+    provider = _provider_with_transport(httpx.MockTransport(handler))
+    with pytest.raises(ProviderError) as exc_info:
+        await provider.generate([Message(role="user", content="q")])
+    assert "empty" in str(exc_info.value).lower() or "null" in str(exc_info.value).lower()
+
+
+async def test_provider_raises_on_null_content() -> None:
+    """Null content must raise ProviderError."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = {
+            "id": "chatcmpl-test",
+            "model": "test-model",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": None},
+                    "finish_reason": "stop",
+                }
+            ],
+        }
+        return httpx.Response(200, content=json.dumps(payload).encode())
+
+    provider = _provider_with_transport(httpx.MockTransport(handler))
+    with pytest.raises(ProviderError):
+        await provider.generate([Message(role="user", content="q")])
+
+
+async def test_provider_raises_on_native_tool_calls_response() -> None:
+    """A response with tool_calls and no content must raise ProviderError.
+
+    This is the exact shape returned by local servers when they are (incorrectly)
+    sent the OpenAI 'tools' field.  Huginn must never silently accept it.
+    """
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = {
+            "id": "chatcmpl-test",
+            "model": "test-model",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "call_abc",
+                                "type": "function",
+                                "function": {
+                                    "name": "read_file",
+                                    "arguments": '{"path": "alpha.txt"}',
+                                },
+                            }
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ],
+        }
+        return httpx.Response(200, content=json.dumps(payload).encode())
+
+    provider = _provider_with_transport(httpx.MockTransport(handler))
+    with pytest.raises(ProviderError) as exc_info:
+        await provider.generate([Message(role="user", content="q")])
+    # Error message should mention tool_calls so the operator knows what happened
+    assert "tool_calls" in str(exc_info.value).lower()
+
+
+async def test_provider_standard_json_action_response_still_works() -> None:
+    """The normal path — model returns a JSON action string — must keep working."""
+    action_str = '{"type": "finish", "result": "The answer is 42."}'
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=_make_chat_response(action_str))
+
+    provider = _provider_with_transport(httpx.MockTransport(handler))
+    response = await provider.generate([Message(role="user", content="q")])
+    assert response.content == action_str

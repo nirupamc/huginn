@@ -1,8 +1,11 @@
-"""Trace record model.
+"""Trace record model — M1 update.
 
-A ``TraceRecord`` captures everything that happened during one Step of an
-agent Run.  Most fields are optional in M0A because the execution loop has
-not been built yet — they will be populated by the engine in M0B+.
+M1 additions (all Optional for backwards compatibility):
+    tool_error_code      — standardised ToolErrorCode string
+    tool_attempt_count   — number of executor attempts made
+    tool_total_latency_ms — total latency across all attempts (from executor)
+
+All M0 fields are preserved unchanged.
 """
 
 from __future__ import annotations
@@ -23,48 +26,41 @@ def _new_id() -> str:
 
 
 class TraceRecord(BaseModel):
-    """Immutable record of a single agent step.
-
-    Fields marked as optional will be populated by the M0B agent loop.
-    """
+    """Immutable record of a single agent step."""
 
     # Identity
-    id: str = Field(default_factory=_new_id, description="Unique trace record ID")
-    task_id: str = Field(..., description="ID of the parent Task")
-    run_id: str = Field(..., description="ID of the parent Run")
-    step_number: int = Field(..., ge=1, description="1-based step index within the Run")
-    timestamp: datetime = Field(default_factory=_now, description="UTC time of record creation")
+    id: str = Field(default_factory=_new_id)
+    task_id: str = Field(...)
+    run_id: str = Field(...)
+    step_number: int = Field(..., ge=1)
+    timestamp: datetime = Field(default_factory=_now)
 
-    # Model interaction (populated in M0B)
-    model_input: Optional[list[dict[str, Any]]] = Field(
+    # Model interaction
+    model_input: Optional[list[dict[str, Any]]] = Field(default=None)
+    model_output: Optional[str] = Field(default=None)
+    parsed_action: Optional[dict[str, Any]] = Field(default=None)
+
+    # Tool execution — M0 fields
+    tool_name: Optional[str] = Field(default=None)
+    tool_arguments: Optional[dict[str, Any]] = Field(default=None)
+    tool_result: Optional[str] = Field(default=None)
+    tool_error: Optional[str] = Field(default=None)
+
+    # Tool execution — M1 additions
+    tool_error_code: Optional[str] = Field(
         default=None,
-        description="Serialised messages sent to the model",
+        description="Standardised error code (ToolErrorCode value)",
     )
-    model_output: Optional[str] = Field(
+    tool_attempt_count: Optional[int] = Field(
         default=None,
-        description="Raw text content returned by the model",
+        description="Number of executor attempts for this tool call",
     )
-    parsed_action: Optional[dict[str, Any]] = Field(
+    tool_total_latency_ms: Optional[float] = Field(
         default=None,
-        description="Parsed action dict (type + fields) extracted from model output",
+        description="Total executor latency across all attempts in milliseconds",
     )
 
-    # Tool execution (populated in M0B when action type is TOOL)
-    tool_name: Optional[str] = Field(default=None, description="Name of the invoked tool")
-    tool_arguments: Optional[dict[str, Any]] = Field(
-        default=None, description="Arguments passed to the tool"
-    )
-    tool_result: Optional[str] = Field(
-        default=None, description="String output from a successful tool execution"
-    )
-    tool_error: Optional[str] = Field(
-        default=None, description="Error message from a failed tool execution"
-    )
-
-    # Performance
-    latency_ms: Optional[float] = Field(
-        default=None,
-        description="Total step latency in milliseconds (model call + tool execution)",
-    )
+    # Step performance
+    latency_ms: Optional[float] = Field(default=None)
 
     model_config = {"frozen": True}

@@ -1,13 +1,14 @@
-"""Test fakes for Huginn M0B tests.
+"""Test fakes for Huginn tests.
 
-Contains deterministic stand-ins for external dependencies so the full
-agent loop can be exercised without a real LLM server.
+M1 additions:
+    FlakyTool            — first attempt TEMPORARY_FAILURE, then success
+    AlwaysFailingTool    — always TEMPORARY_FAILURE
+    CrashingTool         — raises RuntimeError on execute()
+    SlowTool             — sleeps longer than any reasonable timeout (unchanged)
 
-Exports:
-    MockModelProvider       — returns a pre-programmed sequence of responses
-    SlowTool                — a BaseTool that sleeps before returning
-    make_tool_response      — helper to build a JSON tool-action content string
-    make_finish_response    — helper to build a JSON finish-action content string
+All M0B fakes preserved:
+    MockModelProvider
+    make_tool_response / make_finish_response
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from typing import Any
 from app.models.base import Message, ModelResponse, ToolSchema
 from app.models.openai_compatible import ProviderError
 from app.tools.base import BaseTool, ToolResult
+from app.tools.errors import ToolErrorCode
 
 
 # ---------------------------------------------------------------------------
@@ -28,7 +30,6 @@ from app.tools.base import BaseTool, ToolResult
 
 
 def make_tool_response(tool_name: str, arguments: dict[str, Any] | None = None) -> str:
-    """Return a JSON string that the engine will parse as a ToolAction."""
     return json.dumps(
         {"type": "tool", "tool": tool_name, "arguments": arguments or {}},
         separators=(",", ":"),
@@ -36,7 +37,6 @@ def make_tool_response(tool_name: str, arguments: dict[str, Any] | None = None) 
 
 
 def make_finish_response(result: str) -> str:
-    """Return a JSON string that the engine will parse as a FinishAction."""
     return json.dumps({"type": "finish", "result": result}, separators=(",", ":"))
 
 
@@ -46,56 +46,26 @@ def make_finish_response(result: str) -> str:
 
 
 class MockModelProvider:
-    """Deterministic model provider for tests.
-
-    Accepts a sequence of response strings (or exceptions) and yields them
-    in order.  When the sequence is exhausted any further call raises
-    ``StopIteration``, which will surface as a test failure.
-
-    Supported queue items:
-        str                    — returned as ``ModelResponse.content``
-        ProviderError          — raised directly
-        asyncio.TimeoutError   — raised directly (simulates a hung provider)
-        Exception subclass     — raised directly
-
-    Usage::
-
-        provider = MockModelProvider([
-            make_tool_response("list_files"),
-            make_finish_response("done"),
-        ])
-    """
+    """Deterministic model provider — returns queued responses in order."""
 
     def __init__(self, responses: list[str | Exception]) -> None:
         self._queue: deque[str | Exception] = deque(responses)
-        # Track every call for assertion in tests
         self.calls: list[dict[str, Any]] = []
 
-    async def generate(
-        self,
-        messages: list[Message],
-        tools: list[ToolSchema],
-    ) -> ModelResponse:
-        """Return the next queued response or raise the next queued exception."""
+    async def generate(self, messages: list[Message], tools: list[ToolSchema]) -> ModelResponse:
         self.calls.append(
             {
                 "messages": [{"role": m.role, "content": m.content} for m in messages],
                 "tools": [t.name for t in tools],
             }
         )
-
         if not self._queue:
-            raise RuntimeError(
-                "MockModelProvider queue is empty — more calls were made than expected"
-            )
-
+            raise RuntimeError("MockModelProvider queue is empty")
         item = self._queue.popleft()
-
         if isinstance(item, BaseException):
             raise item
         if isinstance(item, type) and issubclass(item, BaseException):
             raise item()
-
         return ModelResponse(content=item, model="mock-model")
 
     @property
@@ -104,17 +74,14 @@ class MockModelProvider:
 
 
 # ---------------------------------------------------------------------------
-# SlowTool
+# SlowTool  (M0B — unchanged)
 # ---------------------------------------------------------------------------
 
 
 class SlowTool(BaseTool):
-    """A tool that sleeps for a configurable duration before returning.
+    """Sleeps longer than any reasonable timeout. Used for timeout tests."""
 
-    Used to test tool-timeout handling in the engine.
-    """
-
-    def __init__(self, sleep_seconds: float) -> None:
+    def __init__(self, sleep_seconds: float = 60.0) -> None:
         self._sleep = sleep_seconds
 
     @property
@@ -123,12 +90,11 @@ class SlowTool(BaseTool):
 
     @property
     def description(self) -> str:
-        return f"A deliberately slow tool that sleeps for {self._sleep}s."
+        return f"Sleeps for {self._sleep}s."
 
     @property
     def schema(self) -> ToolSchema:
-        from app.models.base import ToolSchema as TS
-        return TS(
+        return ToolSchema(
             name=self.name,
             description=self.description,
             parameters={"type": "object", "properties": {}, "required": []},
@@ -137,3 +103,111 @@ class SlowTool(BaseTool):
     async def execute(self, arguments: dict[str, Any]) -> ToolResult:
         await asyncio.sleep(self._sleep)
         return ToolResult.ok(output="slow_tool done")
+
+
+# ---------------------------------------------------------------------------
+# FlakyTool  (M1)
+# ---------------------------------------------------------------------------
+
+
+class FlakyTool(BaseTool):
+    """Fails on the first N attempts, then succeeds.
+
+    Useful for testing retry success.
+
+    Args:
+        fail_times: Number of initial attempts that return TEMPORARY_FAILURE.
+                    Default is 1 (fail once, succeed on attempt 2).
+    """
+
+    def __init__(self, fail_times: int = 1) -> None:
+        self._fail_times = fail_times
+        self._call_count = 0
+
+    @property
+    def name(self) -> str:
+        return "flaky_tool"
+
+    @property
+    def description(self) -> str:
+        return "Fails the first few times, then succeeds."
+
+    @property
+    def schema(self) -> ToolSchema:
+        return ToolSchema(
+            name=self.name,
+            description=self.description,
+            parameters={"type": "object", "properties": {}, "required": []},
+        )
+
+    async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+        self._call_count += 1
+        if self._call_count <= self._fail_times:
+            return ToolResult.fail(
+                f"Transient failure on attempt {self._call_count}",
+                metadata={"error_code": ToolErrorCode.TEMPORARY_FAILURE},
+            )
+        return ToolResult.ok(output=f"flaky_tool succeeded on attempt {self._call_count}")
+
+    @property
+    def call_count(self) -> int:
+        return self._call_count
+
+
+# ---------------------------------------------------------------------------
+# AlwaysFailingTool  (M1)
+# ---------------------------------------------------------------------------
+
+
+class AlwaysFailingTool(BaseTool):
+    """Always returns TEMPORARY_FAILURE. Used for retry-exhaustion tests."""
+
+    @property
+    def name(self) -> str:
+        return "always_failing_tool"
+
+    @property
+    def description(self) -> str:
+        return "Always fails with TEMPORARY_FAILURE."
+
+    @property
+    def schema(self) -> ToolSchema:
+        return ToolSchema(
+            name=self.name,
+            description=self.description,
+            parameters={"type": "object", "properties": {}, "required": []},
+        )
+
+    async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+        return ToolResult.fail(
+            "Permanent transient failure",
+            metadata={"error_code": ToolErrorCode.TEMPORARY_FAILURE},
+        )
+
+
+# ---------------------------------------------------------------------------
+# CrashingTool  (M1)
+# ---------------------------------------------------------------------------
+
+
+class CrashingTool(BaseTool):
+    """Raises RuntimeError unconditionally. Tests unexpected-exception handling."""
+
+    @property
+    def name(self) -> str:
+        return "crashing_tool"
+
+    @property
+    def description(self) -> str:
+        return "Always raises RuntimeError."
+
+    @property
+    def schema(self) -> ToolSchema:
+        return ToolSchema(
+            name=self.name,
+            description=self.description,
+            parameters={"type": "object", "properties": {}, "required": []},
+        )
+
+    async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+        raise RuntimeError("boom — unexpected tool crash")

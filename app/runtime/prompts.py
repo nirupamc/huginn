@@ -2,17 +2,25 @@
 
 Keeping prompt logic here rather than inside ``engine.py`` makes it easy
 to iterate on wording without touching execution logic.
+
+M1 change: ``build_observation_message`` now accepts a ``ToolExecutionResult``
+(or the legacy keyword arguments) so the model receives richer context
+including ``error_code`` and ``attempt_count``.
 """
 
 from __future__ import annotations
 
 import json
+from typing import TYPE_CHECKING, Optional
 
 from app.models.base import Message, ToolSchema
 
+if TYPE_CHECKING:
+    from app.tools.result import ToolExecutionResult
+
 
 # ---------------------------------------------------------------------------
-# System prompt template
+# System prompt template (unchanged from M0B)
 # ---------------------------------------------------------------------------
 
 _SYSTEM_TEMPLATE = """\
@@ -56,7 +64,6 @@ explain why.
 
 
 def _render_tool_list(schemas: list[ToolSchema]) -> str:
-    """Render tool schemas as a compact, model-readable text block."""
     if not schemas:
         return "(no tools registered)"
     lines: list[str] = []
@@ -67,47 +74,41 @@ def _render_tool_list(schemas: list[ToolSchema]) -> str:
 
 
 def build_system_message(schemas: list[ToolSchema]) -> Message:
-    """Construct the system message injected at position 0 of every request.
-
-    Args:
-        schemas: Tool schemas from the registry at execution time.
-
-    Returns:
-        A ``Message`` with role ``system`` and the rendered prompt.
-    """
+    """Construct the system message injected at position 0 of every request."""
     tool_list = _render_tool_list(schemas)
     content = _SYSTEM_TEMPLATE.format(tool_list=tool_list)
     return Message(role="system", content=content)
 
 
 def build_goal_message(goal: str) -> Message:
-    """Construct the initial user message describing the task goal.
-
-    Args:
-        goal: The natural-language goal string from the Task.
-
-    Returns:
-        A ``Message`` with role ``user``.
-    """
+    """Construct the initial user message describing the task goal."""
     return Message(role="user", content=f"Goal: {goal}")
 
 
 def build_observation_message(
     tool_name: str,
     success: bool,
-    output: str | None,
-    error: str | None,
+    output: Optional[str],
+    error: Optional[str],
+    error_code: Optional[str] = None,
+    attempt_count: int = 1,
 ) -> Message:
     """Construct a user-role observation message after a tool execution.
 
     The observation is serialised as JSON so the model receives a consistent,
-    machine-readable format rather than arbitrary prose.
+    machine-readable format.
+
+    M1 additions: ``error_code`` and ``attempt_count`` are included so the
+    model can distinguish classes of failure and understand whether retries
+    occurred.
 
     Args:
-        tool_name: Name of the tool that was called.
-        success:   Whether the tool succeeded.
-        output:    Tool output on success (may be None on failure).
-        error:     Error message on failure (may be None on success).
+        tool_name:     Name of the tool that was called.
+        success:       Whether the execution succeeded.
+        output:        Tool output on success.
+        error:         Error message on failure.
+        error_code:    Standardised error classification string (optional).
+        attempt_count: Number of execution attempts made.
 
     Returns:
         A ``Message`` with role ``user`` containing a JSON observation.
@@ -117,8 +118,27 @@ def build_observation_message(
         "success": success,
         "output": output,
         "error": error,
+        "error_code": error_code,
+        "attempt_count": attempt_count,
     }
     return Message(
         role="user",
         content=f"Observation:\n{json.dumps(payload, indent=2)}",
+    )
+
+
+def build_observation_from_result(result: "ToolExecutionResult") -> Message:
+    """Build an observation message directly from a ``ToolExecutionResult``.
+
+    This is the preferred M1 path — the engine calls this instead of
+    assembling fields manually.
+    """
+    error_code_str = result.error_code.value if result.error_code else None
+    return build_observation_message(
+        tool_name=result.tool_name,
+        success=result.success,
+        output=result.output,
+        error=result.error,
+        error_code=error_code_str,
+        attempt_count=result.attempt_count,
     )

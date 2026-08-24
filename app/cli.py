@@ -26,6 +26,7 @@ async def _run_goal(goal: str) -> None:
     from app.tools.builtin.calculator import CalculatorTool
     from app.tools.builtin.list_files import ListFilesTool
     from app.tools.builtin.read_file import ReadFileTool
+    from app.tools.executor import ToolExecutor
     from app.tools.registry import ToolRegistry
     from app.tracing.tracer import InMemoryTracer
 
@@ -33,6 +34,11 @@ async def _run_goal(goal: str) -> None:
     registry.register(CalculatorTool())
     registry.register(ReadFileTool())
     registry.register(ListFilesTool())
+
+    executor = ToolExecutor(
+        registry=registry,
+        default_timeout_seconds=DEFAULT_LIMITS.tool_timeout_seconds,
+    )
 
     ts = TaskService()
     rs = RunService()
@@ -46,6 +52,7 @@ async def _run_goal(goal: str) -> None:
     engine = AgentEngine(
         provider=OpenAICompatibleProvider(),
         registry=registry,
+        executor=executor,
         task_service=ts,
         run_service=rs,
         tracer=tracer,
@@ -71,12 +78,20 @@ async def _run_goal(goal: str) -> None:
         print(f"\nTrace ({len(traces)} steps):")
         for t in traces:
             action = t.parsed_action or {}
-            action_type = action.get("type", "unknown")
+            action_type = action.get("type", "")
+            lat = f"{t.latency_ms:.0f}ms" if t.latency_ms is not None else "?ms"
             if action_type == "tool":
                 status_sym = "✓" if t.tool_result else "✗"
-                print(f"  Step {t.step_number:2d} [{status_sym}] tool={t.tool_name}  latency={t.latency_ms:.0f}ms")
+                extra = f"tool={t.tool_name}"
+                if t.tool_attempt_count and t.tool_attempt_count > 1:
+                    extra += f"  attempts={t.tool_attempt_count}"
+                print(f"  Step {t.step_number:2d} [{status_sym}] {extra}  latency={lat}")
+            elif action_type == "finish":
+                print(f"  Step {t.step_number:2d} [→] finish  latency={lat}")
             else:
-                print(f"  Step {t.step_number:2d} [→] finish  latency={t.latency_ms:.0f}ms")
+                # No parsed action — model output could not be parsed or was empty.
+                code = t.tool_error_code or "error"
+                print(f"  Step {t.step_number:2d} [✗] {code}  latency={lat}")
 
 
 def main() -> None:

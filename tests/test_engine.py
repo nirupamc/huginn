@@ -58,12 +58,22 @@ def _make_engine(
     registry: ToolRegistry,
     limits: RuntimeLimits | None = None,
 ) -> tuple[AgentEngine, TaskService, RunService, InMemoryTracer]:
+    import asyncio
+    from app.tools.executor import ToolExecutor
+
     ts = TaskService()
     rs = RunService()
     tracer = InMemoryTracer()
+    _limits = limits or RuntimeLimits(max_steps=25, model_timeout_seconds=5, tool_timeout_seconds=5)
+    executor = ToolExecutor(
+        registry=registry,
+        default_timeout_seconds=_limits.tool_timeout_seconds,
+        sleep_fn=lambda _: asyncio.sleep(0),
+    )
     engine = AgentEngine(
         provider=provider,
         registry=registry,
+        executor=executor,
         task_service=ts,
         run_service=rs,
         tracer=tracer,

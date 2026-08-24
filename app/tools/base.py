@@ -1,56 +1,84 @@
-"""Tool abstraction for Huginn.
+"""Tool abstraction for Huginn — M1 strengthened contract.
 
-Every built-in and future user-defined tool must conform to the ``BaseTool``
-interface.  Tools communicate success and failure through ``ToolResult`` —
-they must never raise exceptions that propagate to the runtime.
+Changes from M0:
+- ``BaseTool`` exposes an optional ``args_model`` property (Pydantic BaseModel
+  subclass) so the executor can validate arguments before calling ``execute()``.
+- ``BaseTool`` exposes an optional ``retry_policy`` property so individual tools
+  can declare their own retry behavior.
+- ``BaseTool.schema`` may now be derived from ``args_model`` automatically
+  via the ``schema_from_args`` helper; tools can still override it manually.
+- ``ToolResult`` is unchanged — tools continue to return it from ``execute()``.
+- All M0 behavior is preserved: ``execute()`` still accepts ``dict[str, Any]``.
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, Optional
+from typing import Any, Optional, Type
 
 from pydantic import BaseModel, Field
 
 from app.models.base import ToolSchema
+from app.tools.retry import NO_RETRY, RetryPolicy
 
 
 # ---------------------------------------------------------------------------
-# ToolResult
+# ToolResult  (unchanged from M0 — kept here for single-import convenience)
 # ---------------------------------------------------------------------------
 
 
 class ToolResult(BaseModel):
-    """Normalised outcome of a tool execution.
+    """Normalised outcome of a single tool execution attempt.
 
     Tools always return a ``ToolResult``.  Failures are signalled through
-    ``success=False`` and a non-empty ``error`` message — never by raising
-    an unhandled exception.
+    ``success=False`` and a non-empty ``error`` message — never by raising.
     """
 
     success: bool = Field(..., description="True if the tool ran without errors")
-    output: Optional[str] = Field(
-        default=None,
-        description="Primary string output (populated on success)",
-    )
-    error: Optional[str] = Field(
-        default=None,
-        description="Error message (populated on failure)",
-    )
-    metadata: dict[str, Any] = Field(
-        default_factory=dict,
-        description="Extra structured data (e.g. file size, row count)",
-    )
+    output: Optional[str] = Field(default=None)
+    error: Optional[str] = Field(default=None)
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
     @classmethod
     def ok(cls, output: str, metadata: dict[str, Any] | None = None) -> "ToolResult":
-        """Convenience constructor for a successful result."""
         return cls(success=True, output=output, metadata=metadata or {})
 
     @classmethod
     def fail(cls, error: str, metadata: dict[str, Any] | None = None) -> "ToolResult":
-        """Convenience constructor for a failed result."""
         return cls(success=False, error=error, metadata=metadata or {})
+
+
+# ---------------------------------------------------------------------------
+# Schema helper
+# ---------------------------------------------------------------------------
+
+
+def schema_from_args(
+    name: str,
+    description: str,
+    args_model: Type[BaseModel],
+) -> ToolSchema:
+    """Generate a ``ToolSchema`` from a Pydantic argument model.
+
+    Uses ``model_json_schema()`` so the schema is always in sync with the
+    model and does not need to be maintained separately.
+
+    Args:
+        name:        Tool name.
+        description: Tool description.
+        args_model:  A ``BaseModel`` subclass whose fields describe arguments.
+
+    Returns:
+        A ``ToolSchema`` ready for the registry and model provider.
+    """
+    raw = args_model.model_json_schema()
+    # Strip Pydantic's $defs / title metadata that the model doesn't need.
+    parameters: dict[str, Any] = {
+        "type": "object",
+        "properties": raw.get("properties", {}),
+        "required": raw.get("required", []),
+    }
+    return ToolSchema(name=name, description=description, parameters=parameters)
 
 
 # ---------------------------------------------------------------------------
@@ -61,37 +89,73 @@ class ToolResult(BaseModel):
 class BaseTool(ABC):
     """Abstract base class for all Huginn tools.
 
-    Subclasses must provide:
-    * ``name``        — unique identifier used by the action contract
-    * ``description`` — plain-language description sent to the model
-    * ``schema``      — ``ToolSchema`` describing acceptable arguments
-    * ``execute()``   — async callable that returns a ``ToolResult``
+    Subclasses MUST provide:
+        name        — unique identifier used by the action contract
+        description — plain-language description sent to the model
+        execute()   — async callable that returns a ToolResult
+
+    Subclasses SHOULD provide:
+        args_model  — Pydantic BaseModel subclass for argument validation
+                      (enables automatic schema generation and pre-execution
+                      validation by the executor)
+
+    Subclasses MAY provide:
+        schema      — override for custom ToolSchema (falls back to
+                      auto-generated from args_model if not overridden)
+        retry_policy — per-tool retry configuration (defaults to NO_RETRY)
     """
 
     @property
     @abstractmethod
     def name(self) -> str:
-        """Unique tool identifier (must match the action contract)."""
+        """Unique tool identifier."""
 
     @property
     @abstractmethod
     def description(self) -> str:
-        """Human/model-readable description of what this tool does."""
+        """Human/model-readable description."""
 
     @property
-    @abstractmethod
+    def args_model(self) -> Optional[Type[BaseModel]]:
+        """Pydantic model class describing the tool's arguments.
+
+        When provided, the executor validates raw arguments against this
+        model before calling ``execute()``.  Override in subclasses.
+        """
+        return None
+
+    @property
     def schema(self) -> ToolSchema:
-        """JSON-Schema-backed description of the tool's arguments."""
+        """ToolSchema for the registry and model provider.
+
+        Defaults to auto-generation from ``args_model`` if available,
+        otherwise returns an empty parameters schema.
+        Override for custom parameter descriptions.
+        """
+        if self.args_model is not None:
+            return schema_from_args(self.name, self.description, self.args_model)
+        return ToolSchema(
+            name=self.name,
+            description=self.description,
+            parameters={"type": "object", "properties": {}, "required": []},
+        )
+
+    @property
+    def retry_policy(self) -> RetryPolicy:
+        """Retry policy for this tool.  Defaults to no retries."""
+        return NO_RETRY
 
     @abstractmethod
     async def execute(self, arguments: dict[str, Any]) -> ToolResult:
         """Run the tool with the supplied arguments.
 
-        Implementations must catch all expected exceptions internally and
-        return a ``ToolResult.fail(...)`` rather than propagating them.
+        The executor pre-validates arguments against ``args_model`` before
+        calling this method, so implementations may assume the basic shape
+        is correct.  They must still handle domain errors (e.g. file not
+        found) and return ``ToolResult.fail()`` rather than raising.
 
         Args:
-            arguments: Validated argument dictionary from the action payload.
+            arguments: Pre-validated argument dictionary.
 
         Returns:
             ``ToolResult`` indicating success or failure.

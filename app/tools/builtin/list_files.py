@@ -1,32 +1,51 @@
-"""Built-in list_files tool.
+"""Built-in list_files tool — M1 migration.
 
-Lists files inside the configured workspace directory.
+Uses a typed ``ListFilesArgs`` Pydantic model.
 
-Behaviour:
-* Non-recursive by default; pass ``recursive=true`` to include sub-directories.
-* Only operates inside the workspace root — directory traversal is rejected.
-* Returns a newline-separated list of relative paths.
+Error classification (M1):
+    external path / traversal → PERMISSION_DENIED
+    missing directory          → NOT_FOUND
+    OS error during listing    → EXECUTION_ERROR
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional, Type
+
+from pydantic import BaseModel, Field
 
 from app.config import settings
-from app.models.base import ToolSchema
 from app.tools.base import BaseTool, ToolResult
+from app.tools.errors import ToolErrorCode
+from app.tools.retry import NO_RETRY, RetryPolicy
+
+
+# ---------------------------------------------------------------------------
+# Typed argument model
+# ---------------------------------------------------------------------------
+
+
+class ListFilesArgs(BaseModel):
+    """Arguments for the list_files tool."""
+
+    path: str = Field(
+        default=".",
+        description="Sub-directory to list (relative to workspace root). Defaults to '.'",
+    )
+    recursive: bool = Field(
+        default=False,
+        description="Whether to recurse into sub-directories.",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Tool
+# ---------------------------------------------------------------------------
 
 
 class ListFilesTool(BaseTool):
-    """List files in the workspace directory.
-
-    Arguments:
-        path      (str,  optional): Sub-directory within the workspace to list.
-                                    Defaults to the workspace root.
-        recursive (bool, optional): Whether to list files recursively.
-                                    Defaults to False.
-    """
+    """List files in the workspace directory."""
 
     def __init__(self, workspace_path: Path | None = None) -> None:
         self._workspace = Path(workspace_path or settings.workspace_path)
@@ -44,25 +63,12 @@ class ListFilesTool(BaseTool):
         )
 
     @property
-    def schema(self) -> ToolSchema:
-        return ToolSchema(
-            name=self.name,
-            description=self.description,
-            parameters={
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "Sub-directory to list (relative to workspace root). Defaults to '.'",
-                    },
-                    "recursive": {
-                        "type": "boolean",
-                        "description": "Whether to recurse into sub-directories. Defaults to false.",
-                    },
-                },
-                "required": [],
-            },
-        )
+    def args_model(self) -> Type[BaseModel]:
+        return ListFilesArgs
+
+    @property
+    def retry_policy(self) -> RetryPolicy:
+        return NO_RETRY
 
     async def execute(self, arguments: dict[str, Any]) -> ToolResult:
         relative: str = arguments.get("path", ".") or "."
@@ -70,38 +76,45 @@ class ListFilesTool(BaseTool):
 
         workspace = self._workspace.resolve()
 
-        # Resolve the target directory and verify it stays inside the workspace.
         try:
             target = (workspace / relative).resolve()
         except (ValueError, OSError) as exc:
-            return ToolResult.fail(f"Invalid path: {exc}")
+            return ToolResult.fail(
+                f"Invalid path: {exc}",
+                metadata={"error_code": ToolErrorCode.INVALID_ARGUMENTS},
+            )
 
         try:
             target.relative_to(workspace)
         except ValueError:
             return ToolResult.fail(
-                f"Path traversal rejected: '{relative}' escapes the workspace"
+                f"Path traversal rejected: '{relative}' escapes the workspace",
+                metadata={"error_code": ToolErrorCode.PERMISSION_DENIED},
             )
 
         if not target.exists():
-            return ToolResult.fail(f"Directory not found: '{relative}'")
+            return ToolResult.fail(
+                f"Directory not found: '{relative}'",
+                metadata={"error_code": ToolErrorCode.NOT_FOUND},
+            )
 
         if not target.is_dir():
-            return ToolResult.fail(f"Path is not a directory: '{relative}'")
+            return ToolResult.fail(
+                f"Path is not a directory: '{relative}'",
+                metadata={"error_code": ToolErrorCode.NOT_FOUND},
+            )
 
         try:
             if recursive:
-                entries = sorted(
-                    p for p in target.rglob("*") if p.is_file()
-                )
+                entries = sorted(p for p in target.rglob("*") if p.is_file())
             else:
-                entries = sorted(
-                    p for p in target.iterdir() if p.is_file()
-                )
+                entries = sorted(p for p in target.iterdir() if p.is_file())
         except OSError as exc:
-            return ToolResult.fail(f"Error listing directory: {exc}")
+            return ToolResult.fail(
+                f"Error listing directory: {exc}",
+                metadata={"error_code": ToolErrorCode.EXECUTION_ERROR},
+            )
 
-        # Return paths relative to the workspace for readability.
         rel_paths = [str(p.relative_to(workspace)) for p in entries]
 
         if not rel_paths:

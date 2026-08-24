@@ -119,30 +119,64 @@ class OpenAICompatibleProvider:
         messages: list[Message],
         tools: list[ToolSchema],
     ) -> dict[str, Any]:
+        """Build the chat completion request payload.
+
+        Huginn uses its own JSON action contract — the model is instructed via
+        the system prompt to respond with a bare JSON object of the form
+        ``{"type": "tool", ...}`` or ``{"type": "finish", ...}``.
+
+        We intentionally do NOT send the OpenAI ``tools`` / function-calling
+        field.  Sending that field causes many local servers (llama.cpp,
+        Ollama, LM Studio, vLLM) to switch into native function-calling mode
+        and emit ``tool_calls`` with an empty/null ``content`` field instead
+        of plain JSON text.  That breaks Huginn's model-agnostic action
+        parsing.  Tool schemas are conveyed entirely through the system prompt.
+        """
         payload: dict[str, Any] = {
             "model": self._model_name,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
         }
-        if tools:
-            payload["tools"] = [
-                {
-                    "type": "function",
-                    "function": {
-                        "name": t.name,
-                        "description": t.description,
-                        "parameters": t.parameters,
-                    },
-                }
-                for t in tools
-            ]
         return payload
 
     @staticmethod
     def _parse_response(data: dict[str, Any]) -> ModelResponse:
-        """Extract the assistant message from a chat completion response."""
+        """Extract the assistant message from a chat completion response.
+
+        Raises ``ProviderError`` for:
+        - missing or empty ``choices``
+        - ``message.content`` that is ``None`` or empty string
+        - native ``tool_calls`` responses (Huginn does not use vendor
+          function-calling; receiving one means the server was sent a
+          ``tools`` field it should never have received)
+        - any unexpected response structure
+        """
         try:
             choice = data["choices"][0]
-            content: str = choice.get("message", {}).get("content") or ""
+            message = choice.get("message", {})
+
+            # Detect native tool_calls: some servers emit these when sent a
+            # ``tools`` field.  Huginn never sends that field (see
+            # _build_payload), so this should not occur in normal operation.
+            # Raise a clear error if it does rather than silently returning "".
+            if message.get("tool_calls"):
+                raise ProviderError(
+                    "Provider returned a native 'tool_calls' response instead of plain "
+                    "text content.  Huginn requires the model to respond with a bare "
+                    "JSON action object in message.content.  "
+                    "Check that the server is not in function-calling mode.  "
+                    f"raw={data}"
+                )
+
+            content: str | None = message.get("content")
+
+            # Explicit check: null or empty content is not usable.
+            if not content:
+                raise ProviderError(
+                    f"Provider returned empty or null message.content.  "
+                    f"finish_reason={choice.get('finish_reason')!r}  "
+                    f"raw={data}"
+                )
+
             model_name: str = data.get("model", "")
             raw_usage = data.get("usage")
             usage: Usage | None = None
@@ -153,6 +187,8 @@ class OpenAICompatibleProvider:
                     total_tokens=raw_usage.get("total_tokens", 0),
                 )
             return ModelResponse(content=content, model=model_name, usage=usage, raw=data)
+        except ProviderError:
+            raise
         except (KeyError, IndexError, TypeError) as exc:
             raise ProviderError(
                 f"Unexpected model response structure: {exc}  raw={data}"

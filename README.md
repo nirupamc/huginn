@@ -2,11 +2,11 @@
 
 **Huginn** is a durable, model-agnostic AI agent runtime.
 
-It is not a chatbot UI. The core product is a backend runtime that takes a goal, asks a language model what action to take, executes tools, feeds observations back into the model, traces every step, and reliably finishes or fails in a controlled way.
+It is not a chatbot UI. The core product is a backend runtime that takes a goal, asks a language model what action to take, executes tools through a production-grade execution subsystem, feeds observations back into the model, traces every step, and reliably finishes or fails in a controlled way.
 
-> **Current milestone: M0B — Executable Agent Loop**
+> **Current milestone: M1 — Production Tool System**
 >
-> The agent loop is fully implemented and tested. Tasks can be created, executed, and inspected end-to-end. No persistent database yet — all state is in-memory.
+> All state is still in-memory. Munin integration and MCP are not implemented. The full agent loop is operational and has been verified against a local OpenAI-compatible model.
 
 ---
 
@@ -26,18 +26,21 @@ ModelProvider.generate()
 Parse JSON → ToolAction | FinishAction
    ↓
 If TOOL:
-    resolve tool from registry
-    execute tool
-    append observation to context
-    continue loop
+    ToolExecutor.execute()
+      ├── resolve tool from registry
+      ├── validate arguments (Pydantic)
+      ├── execute under timeout
+      ├── classify errors → ToolErrorCode
+      └── retry if policy allows
+    → ToolExecutionResult
+    → append observation to context
+    → continue loop
    ↓
 If FINISH:
     mark Run COMPLETED
     mark Task COMPLETED
     return result
 ```
-
-Every iteration produces one inspectable `TraceRecord`. Failures (malformed output, unknown tool resolvable as observation, timeouts, max steps) are handled without crashing.
 
 ---
 
@@ -47,9 +50,9 @@ Every iteration produces one inspectable `TraceRecord`. Failures (malformed outp
 
 | Concept | Description |
 |---|---|
-| **Task** | The user's conceptual goal. Created via `POST /tasks`. Lives until the process restarts. |
-| **Run** | One execution attempt of a Task. Created by `POST /tasks/{id}/run`. Transitions: PENDING → RUNNING → COMPLETED \| FAILED. |
-| **Step** | One reasoning/action iteration within a Run. 1-based, scoped to the Run. |
+| **Task** | The user's conceptual goal. Created via `POST /tasks`. |
+| **Run** | One execution attempt of a Task. Transitions: PENDING → RUNNING → COMPLETED \| FAILED. |
+| **Step** | One reasoning/action iteration within a Run (model call → action → tool). |
 
 ### Structured Action Contract
 
@@ -62,82 +65,173 @@ The model must respond with exactly one JSON action per turn:
 { "type": "finish", "result": "The largest value is 187 in beta.txt." }
 ```
 
-Pydantic discriminated unions validate all actions at the boundary. Unknown types, empty fields, and non-dict arguments are rejected. Markdown-fenced JSON is automatically unwrapped.
+### AgentEngine
+
+Orchestrates the agent loop. Responsible for:
+- conversation history management
+- model calls (with timeout)
+- action parsing
+- step and run lifecycle
+- FINISH / max_steps termination
+
+Not responsible for: tool argument validation, retry logic, timeout internals, error classification. Those belong to `ToolExecutor`.
+
+### ToolExecutor
+
+The centralized tool execution policy layer (`app/tools/executor.py`). Every tool invocation goes through it:
+
+```
+AgentEngine
+   ↓
+ToolExecutor.execute(tool_name, arguments)
+   ├── 1. Resolve tool (UNKNOWN_TOOL on miss)
+   ├── 2. Validate arguments via Pydantic args_model (INVALID_ARGUMENTS)
+   ├── 3. Execute under per-tool or global timeout (TIMEOUT)
+   ├── 4. Catch unexpected exceptions (EXECUTION_ERROR)
+   ├── 5. Classify ToolResult failures via error_code metadata
+   └── 6. Apply RetryPolicy (retry only retryable codes)
+   ↓
+ToolExecutionResult
+```
+
+### Tool Error Taxonomy
+
+| Code | Description | Retryable by default |
+|---|---|---|
+| `INVALID_ARGUMENTS` | Arguments failed Pydantic validation | No |
+| `NOT_FOUND` | Requested resource does not exist | No |
+| `PERMISSION_DENIED` | Security / path traversal rejection | No |
+| `TIMEOUT` | Tool exceeded timeout | No (configurable) |
+| `TEMPORARY_FAILURE` | Transient error — may succeed on retry | **Yes** |
+| `EXECUTION_ERROR` | Deterministic tool error (e.g. div/zero) | No |
+| `UNKNOWN_TOOL` | Tool name not in registry | No |
+
+### RetryPolicy
+
+Per-tool retry configuration:
+
+```python
+RetryPolicy(
+    max_attempts=3,          # total attempts including the first
+    initial_delay_seconds=0.5,
+    backoff_multiplier=2.0,
+    max_delay_seconds=10.0,
+    retryable_codes={ToolErrorCode.TEMPORARY_FAILURE},
+)
+```
+
+Built-in tools default to `max_attempts=1` (no retry). Retry infrastructure is proven through test fakes (`FlakyTool`, `AlwaysFailingTool`).
+
+### Typed Tool Arguments
+
+Every built-in tool exposes a typed Pydantic argument model:
+
+| Tool | Args model | Key fields |
+|---|---|---|
+| `calculator` | `CalculatorArgs` | `expression: str` |
+| `read_file` | `ReadFileArgs` | `path: str` |
+| `list_files` | `ListFilesArgs` | `path: str = "."`, `recursive: bool = False` |
+
+The `ToolSchema` sent to the model provider is auto-generated from this model, so schema and validation stay in sync.
+
+Argument validation happens before `execute()` is called — invalid arguments never reach the tool body.
+
+### ToolExecutionResult
+
+The normalized outcome returned by `ToolExecutor.execute()`:
+
+```python
+ToolExecutionResult(
+    tool_name="read_file",
+    validated_arguments={"path": "alpha.txt"},
+    success=True,
+    output="The experiment generated 187 records.",
+    error=None,
+    error_code=None,
+    attempt_count=1,
+    attempts=[ToolAttemptRecord(...)],
+    total_latency_ms=2.4,
+)
+```
+
+On failure:
+
+```json
+{
+  "tool": "read_file",
+  "success": false,
+  "output": null,
+  "error": "File not found: 'missing.txt'",
+  "error_code": "NOT_FOUND",
+  "attempt_count": 1
+}
+```
+
+After a retried success:
+
+```json
+{
+  "tool": "flaky_tool",
+  "success": true,
+  "output": "flaky_tool succeeded on attempt 2",
+  "error_code": null,
+  "attempt_count": 2
+}
+```
 
 ### ModelProvider
 
-A `ModelProvider` protocol abstracts the model backend:
-
-```python
-async def generate(messages: list[Message], tools: list[ToolSchema]) -> ModelResponse
-```
-
-`OpenAICompatibleProvider` is the first concrete implementation. Works with any OpenAI-compatible server (llama.cpp, Ollama, vLLM, LM Studio). Tool schemas are sent in the prompt context rather than as native function-call objects so the runtime stays model-agnostic.
+A `ModelProvider` protocol abstracts the model backend. `OpenAICompatibleProvider` works with any OpenAI-compatible server. Tool schemas are sent in the system prompt context, keeping Huginn model-agnostic.
 
 ### Tool Registry
 
-Tools register by name. The registry rejects duplicates and provides clear errors for unknown names. Schemas from the registry are included in the system prompt so the model can select tools.
-
-Unknown tool calls produce an observation message (the loop continues) rather than crashing the run.
+Tools register by name. The registry rejects duplicates. Schemas generated from `args_model` are forwarded to the model.
 
 ### Built-in Tools
 
-| Tool | Description |
-|---|---|
-| `calculator` | Safe AST-based arithmetic. Rejects code execution. |
-| `read_file` | Reads a UTF-8 file from the workspace. Rejects path traversal. |
-| `list_files` | Lists files in the workspace. Supports optional recursion. |
+| Tool | Security | Error codes |
+|---|---|---|
+| `calculator` | AST whitelist — rejects all non-arithmetic | `INVALID_ARGUMENTS`, `EXECUTION_ERROR` |
+| `read_file` | Path traversal and absolute external path rejected | `PERMISSION_DENIED`, `NOT_FOUND`, `EXECUTION_ERROR` |
+| `list_files` | Same containment check | `PERMISSION_DENIED`, `NOT_FOUND`, `EXECUTION_ERROR` |
 
 ### Tracing
 
-Every step produces a `TraceRecord` capturing:
+Every step produces a `TraceRecord`. M1 additions:
 
-```
-task_id, run_id, step_number, timestamp
-model_input, model_output, parsed_action
-tool_name, tool_arguments, tool_result, tool_error
-latency_ms
-```
-
-`InMemoryTracer` stores records per run ID and is queryable via `GET /runs/{id}/traces`.
-
-### Runtime Engine
-
-`AgentEngine` orchestrates the full loop. Failure modes:
-
-| Failure | Behaviour |
+| Field | Description |
 |---|---|
-| Malformed model JSON | Run FAILED, trace captures raw output |
-| Unknown tool | Observation sent to model, loop continues |
-| Tool failure (`success=false`) | Observation sent to model, loop continues |
-| Model provider error | Run FAILED |
-| Model timeout | Run FAILED |
-| Tool timeout | Run FAILED |
-| Max steps exceeded | Run FAILED |
+| `tool_error_code` | Standardised `ToolErrorCode` string |
+| `tool_attempt_count` | Number of executor attempts |
+| `tool_total_latency_ms` | Total executor latency across all attempts |
 
-Task and Run status are always consistent on exit — no half-states.
+### Observation format (model-facing)
+
+```json
+{
+  "tool": "read_file",
+  "success": false,
+  "output": null,
+  "error": "File not found: 'missing.txt'",
+  "error_code": "NOT_FOUND",
+  "attempt_count": 1
+}
+```
 
 ---
 
 ## Setup (Windows PowerShell)
 
 ```powershell
-# 1. Enter the project
 cd e:\huginn
-
-# 2. Create and activate a virtual environment
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-
-# 3. Install in editable mode with dev dependencies
 pip install -e ".[dev]"
-
-# 4. Copy the example environment file
 Copy-Item .env.example .env
 # Edit .env — set HUGINN_MODEL_BASE_URL, HUGINN_MODEL_NAME, etc.
 ```
 
-## Running the development server
+## Running the server
 
 ```powershell
 uvicorn app.main:app --reload
@@ -151,65 +245,36 @@ API docs: http://localhost:8000/docs
 pytest
 ```
 
-All 99 tests pass without a live LLM server.
+133 tests pass without a live LLM server.
 
 ---
 
 ## API reference
 
-### Tasks
-
-| Method | Path | Description |
-|---|---|---|
-| `POST` | `/tasks` | Create a task from a goal |
-| `GET` | `/tasks/{task_id}` | Retrieve a task |
-| `POST` | `/tasks/{task_id}/run` | Execute the agent loop (synchronous) |
-| `GET` | `/tasks/{task_id}/runs` | List all runs for a task |
-
-### Runs
-
-| Method | Path | Description |
-|---|---|---|
-| `GET` | `/runs/{run_id}` | Retrieve a run |
-| `GET` | `/runs/{run_id}/steps` | List steps for a run |
-| `GET` | `/runs/{run_id}/traces` | List trace records for a run |
-
-### System
-
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/health` | Liveness probe |
-
-### Example: create and run a task
-
-```powershell
-# Create
-$task = Invoke-RestMethod -Method Post -Uri http://localhost:8000/tasks `
-  -ContentType "application/json" `
-  -Body '{"goal": "Inspect the workspace files and determine which contains the largest number."}'
-
-# Execute
-$result = Invoke-RestMethod -Method Post `
-  -Uri "http://localhost:8000/tasks/$($task.id)/run"
-
-$result | ConvertTo-Json
-```
+| `POST` | `/tasks` | Create a task |
+| `GET` | `/tasks/{id}` | Retrieve a task |
+| `POST` | `/tasks/{id}/run` | Execute the agent loop (synchronous) |
+| `GET` | `/tasks/{id}/runs` | List runs for a task |
+| `GET` | `/runs/{id}` | Retrieve a run |
+| `GET` | `/runs/{id}/steps` | List steps |
+| `GET` | `/runs/{id}/traces` | List trace records |
 
 ---
 
-## CLI (manual testing)
+## CLI
 
 ```powershell
-python -m app.cli run "Inspect the files in the demo workspace and determine which contains the largest number."
+python -m app.cli run "Inspect the workspace files and determine which contains the largest number."
 ```
 
-Requires a real OpenAI-compatible model server (set `HUGINN_MODEL_BASE_URL`).
+Requires a real OpenAI-compatible model server.
 
 ---
 
 ## Configuring a local model
-
-Set these in `.env`:
 
 ```
 HUGINN_MODEL_BASE_URL=http://localhost:8080/v1
@@ -219,8 +284,6 @@ HUGINN_MODEL_TIMEOUT_SECONDS=60
 ```
 
 Compatible servers: llama.cpp, Ollama (OpenAI-compat mode), vLLM, LM Studio.
-
-The model must be capable of returning bare JSON. The system prompt instructs it to output only a JSON action object — no prose, no markdown fences (fences are stripped if present).
 
 ---
 
@@ -236,7 +299,7 @@ The model must be capable of returning bare JSON. The system prompt instructs it
 | `HUGINN_MODEL_NAME` | `local-model` | Model identifier |
 | `HUGINN_MODEL_TIMEOUT_SECONDS` | `60` | HTTP timeout for model calls |
 | `HUGINN_MAX_STEPS` | `25` | Max reasoning steps per Run |
-| `HUGINN_TOOL_TIMEOUT_SECONDS` | `30` | Timeout for tool execution |
+| `HUGINN_TOOL_TIMEOUT_SECONDS` | `30` | Default tool execution timeout |
 
 ---
 
@@ -245,34 +308,43 @@ The model must be capable of returning bare JSON. The system prompt instructs it
 ```
 huginn/
 ├── app/
-│   ├── main.py                  FastAPI application factory
-│   ├── config.py                Settings (pydantic-settings, HUGINN_ prefix)
-│   ├── cli.py                   Minimal CLI for manual testing
-│   ├── api/routes.py            All HTTP endpoints
-│   ├── tasks/                   Task, Run, Step models + TaskService
-│   ├── runs/service.py          RunService (in-memory Run/Step lifecycle)
-│   ├── actions/schemas.py       Discriminated union: TOOL | FINISH
-│   ├── models/                  ModelProvider protocol, OpenAICompatibleProvider
-│   ├── tools/                   BaseTool, ToolResult, ToolRegistry
-│   │   └── builtin/             calculator, read_file, list_files
+│   ├── main.py
+│   ├── config.py
+│   ├── cli.py
+│   ├── api/routes.py
+│   ├── tasks/              Task, Run, Step models + TaskService
+│   ├── runs/service.py     RunService
+│   ├── actions/schemas.py  TOOL | FINISH discriminated union
+│   ├── models/             ModelProvider protocol, OpenAICompatibleProvider
+│   ├── tools/
+│   │   ├── base.py         BaseTool, ToolResult, schema_from_args
+│   │   ├── registry.py     ToolRegistry
+│   │   ├── errors.py       ToolErrorCode enum + retryability defaults
+│   │   ├── retry.py        RetryPolicy model + backoff
+│   │   ├── result.py       ToolExecutionResult, ToolAttemptRecord
+│   │   ├── executor.py     ToolExecutor (validation/timeout/retry/classify)
+│   │   └── builtin/        calculator, read_file, list_files
 │   ├── runtime/
-│   │   ├── engine.py            AgentEngine — the execution loop
-│   │   ├── errors.py            AgentRuntimeError hierarchy
-│   │   ├── limits.py            RuntimeLimits
-│   │   ├── prompts.py           System prompt + observation builder
-│   │   └── result.py            RunResult
-│   └── tracing/                 TraceRecord, InMemoryTracer
+│   │   ├── engine.py       AgentEngine
+│   │   ├── errors.py       AgentRuntimeError hierarchy
+│   │   ├── limits.py       RuntimeLimits
+│   │   ├── prompts.py      System prompt + observation builders
+│   │   └── result.py       RunResult
+│   └── tracing/            TraceRecord, InMemoryTracer
 ├── tests/
-│   ├── fakes.py                 MockModelProvider, SlowTool
+│   ├── fakes.py            MockModelProvider, FlakyTool, AlwaysFailingTool,
+│   │                       CrashingTool, SlowTool
 │   ├── test_actions.py
 │   ├── test_builtin_tools.py
-│   ├── test_engine.py           Full loop + all failure scenarios
+│   ├── test_engine.py      M0B engine tests (all preserved)
+│   ├── test_engine_m1.py   M1 engine integration tests
+│   ├── test_executor.py    ToolExecutor unit tests
 │   ├── test_health.py
-│   ├── test_provider.py         OpenAICompatibleProvider (httpx mock)
-│   ├── test_run_api.py          Execution + inspection endpoints
+│   ├── test_provider.py
+│   ├── test_run_api.py
 │   ├── test_task_models.py
 │   └── test_tool_registry.py
-├── demo_workspace/              alpha.txt, beta.txt, gamma.txt
+├── demo_workspace/
 ├── pyproject.toml
 └── .env.example
 ```
@@ -285,6 +357,8 @@ huginn/
 |---|---|---|
 | **M0A** | ✅ Complete | Foundation, contracts, skeleton |
 | **M0B** | ✅ Complete | Executable agent loop |
-| M0C+ | Planned | Persistence, memory, additional tools |
+| **M1** | ✅ Complete | Production tool system |
+| M2 | Planned | Persistence |
+| M3 | Planned | Munin memory integration |
 
-**Not implemented:** database persistence, SQLite, PostgreSQL, Munin integration, long-term memory, MCP, human approvals, retry policies, model routing, multiple providers, browser automation, web search, multi-agent systems, frontend, authentication, OpenTelemetry, embeddings, vector databases, LangChain, LangGraph, CrewAI, AutoGen.
+**Not implemented:** database persistence, SQLite, PostgreSQL, Munin, MCP, human approvals, retry strategies beyond bounded backoff, multiple model providers, model routing, browser automation, web search, multi-agent, frontend, authentication, OpenTelemetry, embeddings, vector databases, LangChain, LangGraph, CrewAI, AutoGen.
