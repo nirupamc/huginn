@@ -33,12 +33,19 @@ class TaskStatus(str, Enum):
 
 
 class RunStatus(str, Enum):
-    """Lifecycle states of a Run (one execution attempt of a Task)."""
+    """Lifecycle states of a Run (one execution attempt of a Task).
+
+    M4 adds ``WAITING_FOR_APPROVAL``: the Run executed the model to select a
+    side-effecting action, persisted that selection, and is now paused awaiting
+    a human decision.  The Task remains ``RUNNING`` (the conceptual task is
+    still in flight); only the execution attempt is paused.
+    """
 
     PENDING = "pending"
     RUNNING = "running"
     COMPLETED = "completed"
     FAILED = "failed"
+    WAITING_FOR_APPROVAL = "waiting_for_approval"
 
 
 # ---------------------------------------------------------------------------
@@ -94,6 +101,13 @@ class Run(BaseModel):
     # Populated when the run ends in a handled failure (AgentRuntimeError).
     error: Optional[str] = Field(default=None)
 
+    # ---- M8 — routing decision (persisted so resume reuses the same model ----
+    selected_provider: Optional[str] = Field(default=None)
+    selected_model: Optional[str] = Field(default=None)
+    routing_policy: Optional[str] = Field(default=None)
+    routing_reason: Optional[str] = Field(default=None)
+    routing_metadata: Optional[dict[str, Any]] = Field(default=None)
+
     model_config = {"frozen": False}
 
     def start(self) -> None:
@@ -110,6 +124,22 @@ class Run(BaseModel):
         self.status = RunStatus.FAILED
         self.finished_at = _now()
         self.error = error
+
+    def wait_for_approval(self) -> None:
+        """Pause this Run pending a human approval decision (M4).
+
+        The Task is left ``RUNNING`` (the conceptual task is still in flight);
+        only the execution attempt is paused.  ``finished_at`` stays None.
+        """
+        self.status = RunStatus.WAITING_FOR_APPROVAL
+        self.started_at = self.started_at or _now()
+        self.finished_at = None
+        self.error = None
+
+    def resume_running(self) -> None:
+        """Un-pause a previously WAITING_FOR_APPROVAL Run (M4)."""
+        self.status = RunStatus.RUNNING
+        self.finished_at = None
 
 
 # ---------------------------------------------------------------------------

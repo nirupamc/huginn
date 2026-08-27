@@ -35,7 +35,7 @@ from app.tools.registry import ToolNotFoundError, ToolRegistry
 from app.tools.result import ToolAttemptRecord, ToolExecutionResult
 from app.tools.retry import NO_RETRY, RetryPolicy
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("huginn.tools")
 
 # Default injectable sleep — replaced in tests to avoid real delays.
 _DEFAULT_SLEEP: Callable[[float], Awaitable[None]] = asyncio.sleep

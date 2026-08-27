@@ -261,3 +261,26 @@ async def test_resume_endpoint_returns_engine_result(client: AsyncClient) -> Non
     assert body["result"] == "resumed"
     assert body["steps_executed"] == 7
 
+
+# ---------------------------------------------------------------------------
+# GET /runs/{run_id}/memory  (M3)
+# ---------------------------------------------------------------------------
+
+
+async def test_memory_endpoint_404_for_unknown_run(client: AsyncClient) -> None:
+    resp = await client.get("/runs/does-not-exist/memory")
+    assert resp.status_code == 404
+
+
+async def test_memory_endpoint_returns_empty_for_run_with_no_writes(client: AsyncClient) -> None:
+    from app.api.routes import get_app_context
+
+    ctx = get_app_context()
+    task = ctx.task_service.create(goal="g")
+    run = ctx.run_service.create_run(task.id)
+    ctx.run_service.save(run)
+
+    resp = await client.get(f"/runs/{run.id}/memory")
+    assert resp.status_code == 200
+    assert resp.json() == []
+

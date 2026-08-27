@@ -19,12 +19,14 @@ def build_standard_registry(workspace_path=None) -> ToolRegistry:
     from app.tools.builtin.calculator import CalculatorTool
     from app.tools.builtin.list_files import ListFilesTool
     from app.tools.builtin.read_file import ReadFileTool
+    from app.tools.builtin.write_workspace_note import WriteWorkspaceNoteTool
 
     ws = workspace_path or settings.workspace_path
     registry = ToolRegistry()
     registry.register(CalculatorTool())
     registry.register(ReadFileTool(workspace_path=ws))
     registry.register(ListFilesTool(workspace_path=ws))
+    registry.register(WriteWorkspaceNoteTool(workspace_path=ws))
     return registry
 
 

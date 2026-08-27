@@ -14,6 +14,7 @@ Changes from M0:
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from enum import Enum
 from typing import Any, Optional, Type
 
 from pydantic import BaseModel, Field
@@ -86,6 +87,17 @@ def schema_from_args(
 # ---------------------------------------------------------------------------
 
 
+class ToolRisks(str, Enum):
+    """Lightweight, coarse risk tier for M4 approval policy.
+
+    Kept intentionally small (LOW/MEDIUM/HIGH/MEDIUM). Tools default to LOW.
+    """
+
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
 class BaseTool(ABC):
     """Abstract base class for all Huginn tools.
 
@@ -101,8 +113,15 @@ class BaseTool(ABC):
 
     Subclasses MAY provide:
         schema      — override for custom ToolSchema (falls back to
-                      auto-generated from args_model if not overridden)
+                      auto-generation from args_model if not overridden)
         retry_policy — per-tool retry configuration (defaults to NO_RETRY)
+
+    M4 approval metadata (all optional, default to the safest value):
+        read_only        — True when the tool performs no side effects (ALLOW)
+        requires_approval — True when the tool's side effects demand a human ok (ASK)
+        risk_level       — coarse tier (low/medium/high) surfaced to approvers
+        forbidden        — True to force a policy DENY (e.g. a tool that should
+                           never run)
     """
 
     @property
@@ -114,6 +133,25 @@ class BaseTool(ABC):
     @abstractmethod
     def description(self) -> str:
         """Human/model-readable description."""
+
+    @property
+    def read_only(self) -> bool:
+        """True when this tool performs no persistent side effects."""
+        return False
+
+    @property
+    def requires_approval(self) -> bool:
+        """True when executing this tool requires an explicit human decision."""
+        return False
+
+    @property
+    def risk_level(self) -> ToolRisks:
+        return ToolRisks.LOW
+
+    @property
+    def forbidden(self) -> bool:
+        """True to force the policy to DENY this tool unconditionally."""
+        return False
 
     @property
     def args_model(self) -> Optional[Type[BaseModel]]:
@@ -144,6 +182,15 @@ class BaseTool(ABC):
     def retry_policy(self) -> RetryPolicy:
         """Retry policy for this tool.  Defaults to no retries."""
         return NO_RETRY
+
+    @property
+    def source_metadata(self) -> Optional[dict]:
+        """Provenance metadata for inspection (§34 registry source tracking).
+
+        ``None`` for built-in tools; MCP adapters return
+        ``{"source": "mcp", "server": ..., "remote_tool": ...}``.
+        """
+        return None
 
     @abstractmethod
     async def execute(self, arguments: dict[str, Any]) -> ToolResult:

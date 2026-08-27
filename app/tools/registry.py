@@ -66,6 +66,16 @@ class ToolRegistry:
             raise DuplicateToolError(tool.name)
         self._tools[tool.name] = tool
 
+    def unregister(self, name: str) -> None:
+        """Remove a tool by name (used for MCP discovery refreshes, M7).
+
+        Raises:
+            ToolNotFoundError: If no tool with that name exists.
+        """
+        if name not in self._tools:
+            raise ToolNotFoundError(name)
+        del self._tools[name]
+
     # ----------------------------------------------------------------- read
 
     def get(self, name: str) -> BaseTool:

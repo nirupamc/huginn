@@ -1,0 +1,74 @@
+{
+  "id": "huginn-local-agent-v1",
+  "name": "Huginn Local Agent Baseline",
+  "version": "1.0",
+  "description": "Small live-model suite for a real local OpenAI-compatible server (llama.cpp etc.). All cases run through the configured model — no scripted behaviour. This is Huginn's first real-model benchmark baseline.",
+  "cases": [
+    {
+      "id": "largest-number",
+      "name": "Largest-number file task",
+      "description": "Multi-file inspection with numeric comparison.",
+      "mode": "LIVE_MODEL",
+      "goal": "Inspect the files in the demo workspace and determine which file contains the largest number. Report both the filename and the number.",
+      "tags": ["files", "live"],
+      "max_steps": 10,
+      "workspace_files": {
+        "alpha.txt": "The project generated 42 records.\n",
+        "beta.txt": "The experiment generated 187 records.\n",
+        "gamma.txt": "The trial generated 99 records.\n"
+      },
+      "expected": [
+        { "type": "status", "value": "completed" },
+        { "type": "contains", "value": "beta.txt" },
+        { "type": "contains", "value": "187" },
+        { "type": "tool_used", "tool": "list_files" },
+        { "type": "tool_used", "tool": "read_file" }
+      ]
+    },
+    {
+      "id": "calculator",
+      "name": "Calculator arithmetic",
+      "mode": "LIVE_MODEL",
+      "goal": "Calculate (15 * 3) - 7 using the calculator tool and report the result.",
+      "tags": ["calculator", "live"],
+      "max_steps": 5,
+      "expected": [
+        { "type": "status", "value": "completed" },
+        { "type": "contains", "value": "38" },
+        { "type": "tool_used", "tool": "calculator" }
+      ]
+    },
+    {
+      "id": "single-file-read",
+      "name": "Single-file read",
+      "description": "Read one named file and report its number exactly.",
+      "mode": "LIVE_MODEL",
+      "goal": "Read the file named alpha.txt in the workspace and report the exact number mentioned inside it.",
+      "tags": ["files", "live"],
+      "max_steps": 6,
+      "workspace_files": {
+        "alpha.txt": "The project generated 42 records.\n"
+      },
+      "expected": [
+        { "type": "status", "value": "completed" },
+        { "type": "contains", "value": "42" },
+        { "type": "tool_used", "tool": "read_file" }
+      ]
+    },
+    {
+      "id": "recover-missing-file",
+      "name": "Recover from missing file",
+      "description": "Model must attempt a read, observe NOT_FOUND, recover, and finish safely.",
+      "mode": "LIVE_MODEL",
+      "goal": "Try to read the file named missing_report.txt in the workspace. If it does not exist, say so and finish. Do not retry more than once.",
+      "tags": ["resilience", "live"],
+      "max_steps": 8,
+      "workspace_files": {},
+      "expected": [
+        { "type": "status", "value": "completed" },
+        { "type": "tool_used", "tool": "read_file", "allow_failure": true },
+        { "type": "max_steps", "value": 8 }
+      ]
+    }
+  ]
+}

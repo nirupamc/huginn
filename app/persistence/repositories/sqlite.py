@@ -98,6 +98,11 @@ class SqliteRunRepository:
             started_at=run.started_at,
             finished_at=run.finished_at,
             error=run.error,
+            selected_provider=run.selected_provider,
+            selected_model=run.selected_model,
+            routing_policy=run.routing_policy,
+            routing_reason=run.routing_reason,
+            routing_metadata=run.routing_metadata,
         )
 
     @staticmethod
@@ -109,6 +114,11 @@ class SqliteRunRepository:
             started_at=orm.started_at,
             finished_at=orm.finished_at,
             error=orm.error,
+            selected_provider=orm.selected_provider,
+            selected_model=orm.selected_model,
+            routing_policy=orm.routing_policy,
+            routing_reason=orm.routing_reason,
+            routing_metadata=orm.routing_metadata,
         )
 
     def create(self, run: Run) -> Run:
@@ -137,6 +147,11 @@ class SqliteRunRepository:
             orm.started_at = run.started_at
             orm.finished_at = run.finished_at
             orm.error = run.error
+            orm.selected_provider = run.selected_provider
+            orm.selected_model = run.selected_model
+            orm.routing_policy = run.routing_policy
+            orm.routing_reason = run.routing_reason
+            orm.routing_metadata = run.routing_metadata
             session.commit()
         return run
 
@@ -292,12 +307,31 @@ class SqliteTraceRepository:
             session.commit()
         return record
 
+    def save(self, record) -> object:
+        """Upsert a trace record by id (M4 — updates pause-time traces)."""
+        with self._db.Session() as session:
+            orm = session.get(TraceORM, record.id)
+            if orm is None:
+                session.add(self._to_orm(record))
+            else:
+                updated = self._to_orm(record)
+                for attr in (
+                    "task_id", "run_id", "step_number", "timestamp",
+                    "model_input", "model_output", "parsed_action",
+                    "tool_name", "tool_arguments", "tool_result", "tool_error",
+                    "tool_error_code", "tool_attempt_count",
+                    "tool_total_latency_ms", "tool_success", "latency_ms",
+                ):
+                    setattr(orm, attr, getattr(updated, attr))
+            session.commit()
+        return record
+
     def list_by_run(self, run_id: str) -> list:
         with self._db.Session() as session:
             orms = (
                 session.query(TraceORM)
                 .filter(TraceORM.run_id == run_id)
-                .order_by(TraceORM.step_number)
+                .order_by(TraceORM.step_number, TraceORM.id)
                 .all()
             )
             return [self._from_orm(o) for o in orms]

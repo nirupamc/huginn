@@ -18,7 +18,7 @@ import httpx
 from app.config import settings
 from app.models.base import Message, ModelResponse, ToolSchema, Usage
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("huginn.models")
 
 
 # ---------------------------------------------------------------------------

@@ -22,6 +22,11 @@ async def test_stop_after_interrupt_prints_actual_run_id(monkeypatch, tmp_path, 
     from app.persistence.context import build_app_context
     from tests.fakes import MockModelProvider, make_tool_response
 
+    # Disable MCP for this test — it's not testing MCP and the orphaned
+    # manager pollutes subsequent tests on Windows (fd capture + stdio).
+    from app.config import settings
+    monkeypatch.setattr(settings, "mcp_config_path", "", raising=False)
+
     # Isolate durable storage to a temp file so we can cross-check it.
     db_url = f"sqlite:///{tmp_path / 'huginn.db'}"
     monkeypatch.setattr(settings, "database_url", db_url)
@@ -32,9 +37,16 @@ async def test_stop_after_interrupt_prints_actual_run_id(monkeypatch, tmp_path, 
         make_tool_response("read_file", {"path": "alpha.txt"}),
         make_tool_response("read_file", {"path": "beta.txt"}),
     ]
-    # The CLI imports the provider inside _run_goal, so patching the module
-    # attribute is enough — no CLI redesign required.
-    monkeypatch.setattr(provider_module, "OpenAICompatibleProvider", lambda: MockModelProvider(responses))
+    # M8 centralises provider construction in app.routing.factory.build_provider,
+    # so the mock must be installed on the factory's reference (the module-level
+    # import binding), not merely on the models module.
+    import app.routing.factory as factory_module
+
+    def _mock_provider(*args, **kwargs):
+        return MockModelProvider(responses)
+
+    monkeypatch.setattr(provider_module, "OpenAICompatibleProvider", _mock_provider)
+    monkeypatch.setattr(factory_module, "OpenAICompatibleProvider", _mock_provider)
 
     await cli._run_goal("Inspect the files.", stop_after=3)
     out = capsys.readouterr().out

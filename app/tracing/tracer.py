@@ -39,6 +39,15 @@ class InMemoryTracer:
         """Persist a trace record."""
         self._records[record.run_id].append(record)
 
+    def save(self, record: TraceRecord) -> None:
+        """Upsert a trace record by id (M4 — updates pause-time traces)."""
+        records = self._records[record.run_id]
+        for idx, existing in enumerate(records):
+            if existing.id == record.id:
+                records[idx] = record
+                return
+        records.append(record)
+
     # ----------------------------------------------------------------- read
 
     def get_by_run(self, run_id: str) -> list[TraceRecord]:
@@ -64,6 +73,13 @@ class SqliteTracer:
 
     def append(self, record: TraceRecord) -> None:
         self._repo.add(record)
+
+    def save(self, record: TraceRecord) -> None:
+        """Upsert a trace record by id (M4 — updates pause-time traces)."""
+        if hasattr(self._repo, "save"):
+            self._repo.save(record)
+        else:  # pragma: no cover - repos without upsert fall back to append
+            self._repo.add(record)
 
     def get_by_run(self, run_id: str) -> list[TraceRecord]:
         return self._repo.list_by_run(run_id)

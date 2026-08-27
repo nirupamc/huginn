@@ -21,6 +21,15 @@ class RunNotFoundError(Exception):
         self.run_id = run_id
 
 
+class StepNotFoundError(Exception):
+    """Raised when a requested Step does not exist within a Run."""
+
+    def __init__(self, run_id: str, step_number: int) -> None:
+        super().__init__(f"Step {step_number} not found in run {run_id}")
+        self.run_id = run_id
+        self.step_number = step_number
+
+
 class RunService:
     """Create and manage Runs and their Steps.
 
@@ -90,6 +99,18 @@ class RunService:
         if not self._run_repo_exists(run_id):
             raise RunNotFoundError(run_id)
         return self._step_repo.list_by_run(run_id)
+
+    def get_step(self, run_id: str, step_number: int) -> Step:
+        """Return a single Step by (run_id, step_number).
+
+        Raises:
+            RunNotFoundError:  If the run does not exist.
+            StepNotFoundError: If no step with that number exists.
+        """
+        for step in self.get_steps(run_id):
+            if step.step_number == step_number:
+                return step
+        raise StepNotFoundError(run_id, step_number)
 
     # ----------------------------------------------------------- housekeeping
 

@@ -46,6 +46,10 @@ class ToolErrorCode(str, Enum):
     # Never retryable — the registry is static within a run.
     UNKNOWN_TOOL = "UNKNOWN_TOOL"
 
+    # The action was blocked by the approval policy or a human denial.
+    # Never retryable — the decision must be revisited by the human/model.
+    APPROVAL_DENIED = "APPROVAL_DENIED"
+
 
 # Default retryability per error code.
 # The executor consults this unless the tool's RetryPolicy overrides it.
@@ -57,6 +61,7 @@ RETRYABLE_BY_DEFAULT: dict[ToolErrorCode, bool] = {
     ToolErrorCode.TEMPORARY_FAILURE: True,
     ToolErrorCode.EXECUTION_ERROR: False,
     ToolErrorCode.UNKNOWN_TOOL: False,
+    ToolErrorCode.APPROVAL_DENIED: False,
 }
 
 

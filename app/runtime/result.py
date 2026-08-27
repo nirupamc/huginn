@@ -39,3 +39,9 @@ class RunResult(BaseModel):
         ge=0,
         description="Number of Steps executed before the run terminated",
     )
+
+    # M4 — populated only when a Run pauses awaiting a human decision.
+    approval_request_id: Optional[str] = Field(
+        default=None,
+        description="ApprovalRequest id when the Run is WAITING_FOR_APPROVAL",
+    )

@@ -54,6 +54,8 @@ def _make_engine(ctx, provider, workspace: Path, limits: RuntimeLimits) -> Agent
         task_service=ctx.task_service,
         run_service=ctx.run_service,
         tracer=ctx.tracer,
+        memory_provider=ctx.memory_provider,
+        memory_service=ctx.memory_service,
         limits=limits,
     )
 

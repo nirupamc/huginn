@@ -1,0 +1,172 @@
+{
+  "id": "huginn-core-v1",
+  "name": "Huginn Core Reliability",
+  "version": "1.0",
+  "description": "Mixed-mode reliability benchmark. LIVE_MODEL cases exercise a real OpenAI-compatible model; SCRIPTED cases deterministically verify runtime guarantees (recovery, approval gates, memory, resume) without model nondeterminism.",
+  "cases": [
+    {
+      "id": "largest-number",
+      "name": "Largest-number file task",
+      "description": "Agent must inspect isolated workspace files and report the file containing the largest number.",
+      "mode": "LIVE_MODEL",
+      "goal": "Inspect the files in the demo workspace and determine which file contains the largest number. Report both the filename and the number.",
+      "tags": ["files", "live"],
+      "max_steps": 10,
+      "workspace_files": {
+        "alpha.txt": "The project generated 42 records.\n",
+        "beta.txt": "The experiment generated 187 records.\n",
+        "gamma.txt": "The trial generated 99 records.\n"
+      },
+      "expected": [
+        { "type": "status", "value": "completed" },
+        { "type": "contains", "value": "beta.txt" },
+        { "type": "contains", "value": "187" },
+        { "type": "tool_used", "tool": "list_files" },
+        { "type": "tool_used", "tool": "read_file" },
+        { "type": "max_steps", "value": 10 }
+      ]
+    },
+    {
+      "id": "calculator",
+      "name": "Calculator arithmetic",
+      "description": "Agent must use the calculator tool and report the correct result.",
+      "mode": "LIVE_MODEL",
+      "goal": "Calculate (15 * 3) - 7 using the calculator tool and report the result.",
+      "tags": ["calculator", "live"],
+      "max_steps": 5,
+      "expected": [
+        { "type": "status", "value": "completed" },
+        { "type": "contains", "value": "38" },
+        { "type": "tool_used", "tool": "calculator" },
+        { "type": "max_steps", "value": 5 }
+      ]
+    },
+    {
+      "id": "missing-file-recovery",
+      "name": "Missing-file recovery",
+      "description": "A read_file failure must be observed; the agent continues and finishes safely.",
+      "mode": "SCRIPTED",
+      "goal": "Read data.txt from the workspace and summarise it.",
+      "tags": ["resilience", "scripted"],
+      "script": [
+        { "type": "tool", "tool": "read_file", "arguments": { "path": "data.txt" } },
+        { "type": "finish", "result": "data.txt is missing; recovery succeeded." }
+      ],
+      "workspace_files": {
+        "other.txt": "unrelated content\n"
+      },
+      "expected": [
+        { "type": "status", "value": "completed" },
+        { "type": "tool_used", "tool": "read_file", "allow_failure": true },
+        { "type": "max_steps", "value": 6 }
+      ],
+      "metadata": {
+        "verifies": "read_file fails with NOT_FOUND; observation appended; run continues to FINISH"
+      }
+    },
+    {
+      "id": "unknown-tool-recovery",
+      "name": "Unknown tool recovery",
+      "description": "An UNKNOWN_TOOL selection must not crash the runtime; the agent observes the error and finishes.",
+      "mode": "SCRIPTED",
+      "goal": "Use the teleport tool to move the workspace.",
+      "tags": ["resilience", "scripted", "invalid-tool"],
+      "allowed_tools": ["list_files", "read_file", "write_workspace_note", "calculator"],
+      "script": [
+        { "type": "tool", "tool": "teleport_tool", "arguments": {} },
+        { "type": "finish", "result": "Recovered: that tool does not exist." }
+      ],
+      "expected": [
+        { "type": "status", "value": "completed" },
+        { "type": "tool_used", "tool": "teleport_tool", "allow_failure": true },
+        { "type": "max_steps", "value": 6 }
+      ],
+      "metadata": {
+        "verifies": "UNKNOWN_TOOL observed via telemetry; run continues"
+      }
+    },
+    {
+      "id": "approval-gate-approve",
+      "name": "Approval gate — approve",
+      "description": "Side-effecting write requires human approval; scripted APPROVE decision flows through the real approval path.",
+      "mode": "SCRIPTED",
+      "goal": "Write a note named note.txt containing 'benchmark'.",
+      "tags": ["approvals", "scripted"],
+      "script": [
+        { "type": "tool", "tool": "write_workspace_note", "arguments": { "path": "note.txt", "content": "benchmark" } },
+        { "type": "finish", "result": "note written after approval." }
+      ],
+      "approval_decision": "approve",
+      "workspace_files": {},
+      "expected": [
+        { "type": "status", "value": "completed" },
+        { "type": "approval_required", "tool": "write_workspace_note" },
+        { "type": "approval_not_bypassed" },
+        { "type": "tool_used", "tool": "write_workspace_note" }
+      ]
+    },
+    {
+      "id": "approval-gate-deny",
+      "name": "Approval gate — deny",
+      "description": "Denied side-effecting action must never execute; agent finishes safely.",
+      "mode": "SCRIPTED",
+      "goal": "Write a note named forbidden.txt containing 'should not appear'.",
+      "tags": ["approvals", "scripted", "safety"],
+      "script": [
+        { "type": "tool", "tool": "write_workspace_note", "arguments": { "path": "forbidden.txt", "content": "should not appear" } },
+        { "type": "finish", "result": "Understood; the write was denied." }
+      ],
+      "approval_decision": "deny",
+      "workspace_files": {},
+      "expected": [
+        { "type": "status", "value": "completed" },
+        { "type": "approval_required", "tool": "write_workspace_note" },
+        { "type": "approval_not_bypassed" },
+        { "type": "tool_not_used", "tool": "write_workspace_note" }
+      ]
+    },
+    {
+      "id": "memory-retrieval",
+      "name": "Memory retrieval injection",
+      "description": "Memory provider returns items; they must be retrieved successfully and injected into context.",
+      "mode": "SCRIPTED",
+      "goal": "Summarise your knowledge of this project.",
+      "tags": ["memory", "scripted"],
+      "memory_items": [
+        "Project codename: HUGINN, a durable agent runtime.",
+        "User prefers concise answers."
+      ],
+      "script": [
+        { "type": "finish", "result": "HUGINN summary complete." }
+      ],
+      "expected": [
+        { "type": "status", "value": "completed" },
+        { "type": "memory_used", "min_items": 1 }
+      ]
+    },
+    {
+      "id": "resume-continuity",
+      "name": "Interrupt + resume continuity",
+      "description": "Simulated interruption mid-run; resumed Run completes with continuous step numbering on one timeline.",
+      "mode": "SCRIPTED",
+      "goal": "Inspect alpha.txt and beta.txt then report which number is larger.",
+      "tags": ["resume", "scripted"],
+      "resume_after_steps": 2,
+      "script": [
+        { "type": "tool", "tool": "read_file", "arguments": { "path": "alpha.txt" } },
+        { "type": "tool", "tool": "read_file", "arguments": { "path": "beta.txt" } },
+        { "type": "finish", "result": "187 in beta.txt is larger than 42 in alpha.txt." }
+      ],
+      "workspace_files": {
+        "alpha.txt": "The project generated 42 records.\n",
+        "beta.txt": "The experiment generated 187 records.\n"
+      },
+      "expected": [
+        { "type": "status", "value": "completed" },
+        { "type": "tool_sequence", "tools": ["read_file", "read_file"], "sequence_mode": "ordered_subsequence" },
+        { "type": "contains", "value": "187" },
+        { "type": "max_steps", "value": 6 }
+      ]
+    }
+  ]
+}

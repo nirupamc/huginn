@@ -117,6 +117,10 @@ class CalculatorTool(BaseTool):
         return CalculatorArgs
 
     @property
+    def read_only(self) -> bool:
+        return True
+
+    @property
     def retry_policy(self) -> RetryPolicy:
         return NO_RETRY
 

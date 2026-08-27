@@ -82,6 +82,10 @@ class ReadFileTool(BaseTool):
         )
 
     @property
+    def read_only(self) -> bool:
+        return True
+
+    @property
     def args_model(self) -> Type[BaseModel]:
         return ReadFileArgs
 

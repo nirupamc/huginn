@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "servers": [
+    {
+      "name": "test",
+      "transport": "stdio",
+      "command": "python",
+      "args": ["mcp_servers/test_server.py"],
+      "enabled": true,
+      "required": false,
+      "timeout_seconds": 30,
+      "env": {
+        "MCP_DEMO_WORKSPACE": "./data/mcp_demo_workspace"
+      },
+      "tool_policies": [
+        { "tool": "echo", "risk_level": "low", "requires_approval": false },
+        { "tool": "add", "risk_level": "low", "requires_approval": false },
+        { "tool": "get_project_info", "risk_level": "low", "requires_approval": false },
+        { "tool": "invocation_counter", "risk_level": "low", "requires_approval": false },
+        { "tool": "reset_invocations", "risk_level": "low", "requires_approval": false },
+        { "tool": "slow_tool", "risk_level": "low", "requires_approval": false },
+        { "tool": "fail_once", "risk_level": "low", "requires_approval": false },
+        { "tool": "configure_tools", "risk_level": "low", "requires_approval": false },
+        {
+          "tool": "write_demo_note",
+          "risk_level": "medium",
+          "requires_approval": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "name": "local-gemma",
+      "provider": "openai_compatible",
+      "base_url": "http://localhost:8080/v1",
+      "model": "gemma-4-E2B-it-Q4_K_M",
+      "enabled": true,
+      "is_default": true,
+      "privacy": "local",
+      "tags": [
+        "local",
+        "fast"
+      ],
+      "capabilities": {
+        "structured_actions": true,
+        "tools": true,
+        "mcp": true
+      }
+    },
+    {
+      "name": "local-llama",
+      "provider": "openai_compatible",
+      "base_url": "http://localhost:8081/v1",
+      "model": "llama-3.1-8b-instruct",
+      "enabled": true,
+      "privacy": "local",
+      "tags": [
+        "reasoning"
+      ],
+      "capabilities": {
+        "structured_actions": true,
+        "tools": true,
+        "mcp": true
+      }
+    },
+    {
+      "name": "cloud-gpt",
+      "provider": "openai_compatible",
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-4o-mini",
+      "api_key_env": "OPENAI_API_KEY",
+      "enabled": true,
+      "privacy": "cloud",
+      "tags": [
+        "cloud"
+      ],
+      "capabilities": {
+        "structured_actions": true,
+        "tools": true,
+        "mcp": true,
+        "long_context": true
+      }
+    }
+  ]
+}

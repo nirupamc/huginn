@@ -211,3 +211,93 @@ class CrashingTool(BaseTool):
 
     async def execute(self, arguments: dict[str, Any]) -> ToolResult:
         raise RuntimeError("boom — unexpected tool crash")
+
+
+# ---------------------------------------------------------------------------
+# MockMemoryProvider  (M3)
+# ---------------------------------------------------------------------------
+
+
+from app.memory.base import MemoryProvider  # noqa: E402
+from app.memory.models import (  # noqa: E402
+    MemoryEvent,
+    MemoryItem,
+    MemoryRetrievalResult,
+    MemoryWriteResult,
+)
+
+
+class MockMemoryProvider:
+    """Deterministic, network-free memory provider for tests.
+
+    Args:
+        retrieval_items: items returned by ``retrieve`` (in order).
+        retrieval_success: whether ``retrieve`` reports success.
+        retrieval_error: when success=False, an error string.
+        retrieval_context_text: optional pre-assembled context text.
+        retrieval_latency_ms: simulated latency.
+        raise_on_retrieve: if set, ``retrieve`` raises instead of returning.
+        raise_on_record: if set, ``record_event`` raises.
+        write_success: whether ``record_event`` reports success.
+        write_event_id: event id returned by a successful write.
+    """
+
+    kind: str = "mock"
+
+    def __init__(
+        self,
+        retrieval_items: list[MemoryItem] | None = None,
+        retrieval_success: bool = True,
+        retrieval_error: str | None = None,
+        retrieval_context_text: str | None = None,
+        raise_on_retrieve: BaseException | None = None,
+        raise_on_record: BaseException | None = None,
+        write_success: bool = True,
+        write_event_id: str | None = None,
+    ) -> None:
+        self.retrieval_items = list(retrieval_items or [])
+        self._retrieval_success = retrieval_success
+        self._retrieval_error = retrieval_error
+        self._retrieval_context_text = retrieval_context_text
+        self._raise_on_retrieve = raise_on_retrieve
+        self._raise_on_record = raise_on_record
+        self._write_success = write_success
+        self._write_event_id = write_event_id
+        self.retrieve_calls: list[dict[str, Any]] = []
+        self.record_calls: list[MemoryEvent] = []
+
+    async def retrieve(
+        self,
+        *,
+        query: str,
+        namespace: str,
+        limit: int,
+    ) -> MemoryRetrievalResult:
+        self.retrieve_calls.append(
+            {"query": query, "namespace": namespace, "limit": limit}
+        )
+        if self._raise_on_retrieve is not None:
+            raise self._raise_on_retrieve
+        return MemoryRetrievalResult(
+            query=query,
+            namespace=namespace,
+            provider="mock",
+            success=self._retrieval_success,
+            items=self.retrieval_items,
+            context_text=self._retrieval_context_text,
+            error=self._retrieval_error,
+        )
+
+    async def record_event(self, event: MemoryEvent) -> MemoryWriteResult:
+        self.record_calls.append(event)
+        if self._raise_on_record is not None:
+            raise self._raise_on_record
+        return MemoryWriteResult(
+            provider="mock",
+            success=self._write_success,
+            event_id=self._write_event_id,
+        )
+
+
+# Keep the type-checker happy (Protocol import above).
+_ = MemoryProvider

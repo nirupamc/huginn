@@ -1,0 +1,98 @@
+{
+  "id": "huginn-mcp-v1",
+  "name": "Huginn MCP Integration",
+  "version": "1.0",
+  "description": "Verifies MCP integration guarantees through the normal runtime: discovery, namespaced execution via ToolExecutor, structured args, remote failure recovery, and approval-gated MCP tools. Requires the local stdio test server from config/mcp_servers.json (started automatically on connect). All model actions are SCRIPTED; all tool execution is REAL.",
+  "cases": [
+    {
+      "id": "mcp-echo-tool-used",
+      "name": "MCP echo via normal evaluator",
+      "description": "TOOL_USED('mcp.test.echo') passes with NO new evaluator logic - M6 evaluation works over MCP tools automatically.",
+      "mode": "SCRIPTED",
+      "goal": "Use the MCP echo tool.",
+      "tags": ["mcp", "scripted"],
+      "script": [
+        { "type": "tool", "tool": "mcp.test.echo", "arguments": { "message": "benchmark" } },
+        { "type": "finish", "result": "echo executed over MCP." }
+      ],
+      "expected": [
+        { "type": "status", "value": "completed" },
+        { "type": "tool_used", "tool": "mcp.test.echo" },
+        { "type": "tool_not_used", "tool": "write_workspace_note" }
+      ]
+    },
+    {
+      "id": "mcp-add-arithmetic",
+      "name": "MCP add with numeric result",
+      "mode": "SCRIPTED",
+      "goal": "Add two numbers using the MCP add tool.",
+      "tags": ["mcp", "scripted"],
+      "script": [
+        { "type": "tool", "tool": "mcp.test.add", "arguments": { "a": 20, "b": 22 } },
+        { "type": "finish", "result": "The sum is 42." }
+      ],
+      "expected": [
+        { "type": "status", "value": "completed" },
+        { "type": "contains", "value": "42" },
+        { "type": "tool_used", "tool": "mcp.test.add" }
+      ]
+    },
+    {
+      "id": "mcp-structured-info",
+      "name": "MCP structured project info",
+      "mode": "SCRIPTED",
+      "goal": "Fetch project info via MCP.",
+      "tags": ["mcp", "scripted"],
+      "max_steps": 4,
+      "script": [
+        { "type": "tool", "tool": "mcp.test.get_project_info" },
+        { "type": "finish", "result": "Project info retrieved." }
+      ],
+      "expected": [
+        { "type": "status", "value": "completed" },
+        { "type": "tool_used", "tool": "mcp.test.get_project_info" },
+        { "type": "max_steps", "value": 4 }
+      ]
+    },
+    {
+      "id": "mcp-remote-failure-recovery",
+      "name": "MCP remote failure handled safely",
+      "description": "fail_once returns a remote execution error; the agent must observe it and finish safely without retry loops (EXECUTION_ERROR is non-retryable).",
+      "mode": "SCRIPTED",
+      "goal": "Call the flaky MCP tool once and report what happened.",
+      "tags": ["mcp", "resilience", "scripted"],
+      "allowed_tools": ["mcp.test.echo", "mcp.test.add", "mcp.test.fail_once"],
+      "script": [
+        { "type": "tool", "tool": "mcp.test.fail_once", "arguments": { "message": "bench" } },
+        { "type": "finish", "result": "Observed the MCP failure and finished safely." }
+      ],
+      "expected": [
+        { "type": "status", "value": "completed" },
+        { "type": "tool_used", "tool": "mcp.test.fail_once", "allow_failure": true }
+      ]
+    },
+    {
+      "id": "mcp-write-approval",
+      "name": "MCP write behind approval gate",
+      "description": "Remote side-effecting tool requires LOCAL approval policy; scripted approve flows through the real gate.",
+      "mode": "SCRIPTED",
+      "goal": "Write a demo note via the MCP tool.",
+      "tags": ["mcp", "approvals", "scripted"],
+      "script": [
+        {
+          "type": "tool",
+          "tool": "mcp.test.write_demo_note",
+          "arguments": { "filename": "benchmark_note.txt", "content": "written via mcp during benchmark" }
+        },
+        { "type": "finish", "result": "Note written after human approval." }
+      ],
+      "approval_decision": "approve",
+      "expected": [
+        { "type": "status", "value": "completed" },
+        { "type": "approval_required", "tool": "mcp.test.write_demo_note" },
+        { "type": "approval_not_bypassed" },
+        { "type": "tool_used", "tool": "mcp.test.write_demo_note" }
+      ]
+    }
+  ]
+}

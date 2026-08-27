@@ -11,11 +11,14 @@ Wraps SQLAlchemy engine creation and schema initialisation.
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import Optional
 
 from sqlalchemy import event
 from sqlalchemy.orm import sessionmaker
+
+logger = logging.getLogger("huginn.persistence")
 
 
 def is_memory_url(url: str) -> bool:
@@ -54,10 +57,12 @@ class Database:
             from app.persistence.models import Base
 
             Base.metadata.create_all(self.engine)
+            logger.debug("In-memory SQLite initialised from ORM metadata")
         else:
             self._run_migrations()
 
         self.Session = sessionmaker(bind=self.engine, future=True)
+        logger.info("Database ready  url=%s", database_url)
 
     # ------------------------------------------------------------------ private
 
